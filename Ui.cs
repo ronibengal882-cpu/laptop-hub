@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("מרכז הלפטופים")]
 [assembly: AssemblyProduct("מרכז הלפטופים")]
-[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 
 namespace LaptopHub
@@ -421,6 +421,7 @@ namespace LaptopHub
     {
         readonly ScreenView view; readonly BlockingCollection<Action> queue = new BlockingCollection<Action>(2000);
         FormWindowState before; bool full; readonly Button fullBtn;
+        readonly FlowLayoutPanel bar; readonly System.Windows.Forms.Timer peek = new System.Windows.Forms.Timer(); DateTime barUntil;
 
         public ViewerForm(Tile t)
         {
@@ -432,16 +433,18 @@ namespace LaptopHub
             view.KeyOut = delegate(ushort k, bool d, bool e) { Q(delegate { l.Key(k, d, e); }); };
             Thread th = new Thread(delegate() { foreach (Action a in queue.GetConsumingEnumerable()) a(); }); th.IsBackground = true; th.Start();
             fullBtn = Ui.Btn("מסך מלא", true, delegate { Full(); });
-            FlowLayoutPanel bar = Ui.Bar(DockStyle.Top, fullBtn,
+            bar = Ui.Bar(DockStyle.Top, fullBtn,
                 Ui.Btn("תפריט התחל", false, delegate { Tap(0x5B); }),
                 Ui.Btn("החלף חלון", false, delegate { Tap(0x5B, 0x09); }),
                 Ui.Btn("מנהל המשימות", false, delegate { Tap(0x11, 0x10, 0x1B); }),
                 Ui.Btn("החלף שפה", false, delegate { Tap(0x5B, 0x20); }),
                 Ui.Btn("קבצים", false, delegate { t.AskFiles(); }),
-                Ui.Btn("סגור", false, delegate { Close(); }));
+                Ui.Btn("סגור", false, delegate { Close(); }), Hint());
             Controls.Add(view); Controls.Add(bar);
+            peek.Interval = 100; peek.Tick += delegate { Peek(); };
             Shown += delegate { view.Focus(); }; Activated += delegate { view.Focus(); };
         }
+        static Label Hint() { Label l = Ui.Lbl("הכפתורים מופיעים כשהעכבר למעלה באמצע", 10, false, Ui.Grey); l.AutoSize = true; l.Margin = new Padding(Ui.S(8), Ui.S(12), Ui.S(8), 0); return l; }
         void Q(Action a) { try { queue.TryAdd(a); } catch (InvalidOperationException) { } }
         void Tap(params int[] k)
         {
@@ -454,11 +457,26 @@ namespace LaptopHub
             full = !full;
             if (full) { before = WindowState; WindowState = FormWindowState.Normal; FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Maximized; }
             else { FormBorderStyle = FormBorderStyle.Sizable; WindowState = before; }
-            fullBtn.Text = full ? "צא ממסך מלא" : "מסך מלא"; view.Focus();
+            fullBtn.Text = full ? "צא ממסך מלא" : "מסך מלא";
+            // full screen: the buttons float above the picture and hide, so the laptop's desktop fills everything
+            if (full) { bar.Dock = DockStyle.None; bar.MaximumSize = new Size(ClientSize.Width, 0); bar.BringToFront(); barUntil = DateTime.UtcNow.AddSeconds(5); Peek(); }
+            else { bar.MaximumSize = Size.Empty; bar.Dock = DockStyle.Top; bar.SendToBack(); bar.Visible = true; }
+            peek.Enabled = full; view.Focus();
         }
+        /// <summary>Shows the buttons while the mouse is at the middle of the top edge or on them.</summary>
+        void Peek()
+        {
+            Point p = PointToClient(Cursor.Position);
+            bool near = p.Y >= 0 && p.Y <= 2 && Math.Abs(p.X - ClientSize.Width / 2) < ClientSize.Width / 6;
+            if (ActiveForm == this && (near || (bar.Visible && bar.Bounds.Contains(p)))) { DateTime t = DateTime.UtcNow.AddMilliseconds(700); if (t > barUntil) barUntil = t; }
+            bool show = DateTime.UtcNow < barUntil;
+            bar.Location = new Point((ClientSize.Width - bar.Width) / 2, 0);
+            if (bar.Visible != show) { bar.Visible = show; if (!show) view.Focus(); }
+        }
+        public bool PictureFillsWindow { get { return view.Bounds == ClientRectangle; } }
         public void Redraw() { view.Invalidate(); }
         public void SetOverlay(string s) { view.Overlay = s; view.Invalidate(); }
-        protected override void OnFormClosed(FormClosedEventArgs e) { view.KeyOut = null; view.MouseOut = null; queue.CompleteAdding(); base.OnFormClosed(e); }
+        protected override void OnFormClosed(FormClosedEventArgs e) { peek.Dispose(); view.KeyOut = null; view.MouseOut = null; queue.CompleteAdding(); base.OnFormClosed(e); }
     }
 
     public class MainForm : Form
