@@ -1,0 +1,83 @@
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        shell: powershell
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          .\build.ps1 -Test -TestDir "$env:RUNNER_TEMP\hubtest"
+      - name: Windows client with the Linux agent
+        shell: bash
+        run: python tests/linux_tests.py interop "$RUNNER_TEMP/hubtest/Tests.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LaptopHub
+          path: LaptopHub.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shots-windows
+          path: ${{ runner.temp }}/hubtest/*.png
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: sudo apt-get update -q && sudo apt-get install -yq xvfb python3-gi gir1.2-gtk-3.0 libxtst6 openssl fonts-dejavu
+      - name: Linux desktop test
+        run: xvfb-run -a -s "-screen 0 1280x800x24" /usr/bin/python3 tests/linux_tests.py desktop linux.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shots-linux
+          path: linux.png
+  screenshots:
+    needs: [windows, linux]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # only to store the test screenshots on the "screenshots" branch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shots-*
+          path: shots
+          merge-multiple: true
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan screenshots
+          git rm -rfq --cached .
+          git add shots
+          git commit -qm "Test screenshots"
+          git push -qf origin screenshots
+  release:
+    needs: [windows, linux]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to attach the tested program to the release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: LaptopHub
+      - run: |
+          sha256sum LaptopHub.exe linux/laptophub_linux.py | sed 's# linux/# #' > SHA256.txt
+          gh release upload "$TAG" LaptopHub.exe linux/laptophub_linux.py SHA256.txt --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
