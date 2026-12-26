@@ -53,6 +53,25 @@ jobs:
         with:
           name: shots-linux
           path: linux.png
+  distros:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:12", install: "apt-get update -q && apt-get install -yq xvfb xauth python3-gi gir1.2-gtk-3.0 libxtst6 openssl fonts-dejavu" }
+          - { image: "linuxmintd/mint22-amd64", install: "apt-get update -q && apt-get install -yq xvfb xauth python3-gi gir1.2-gtk-3.0 libxtst6 openssl fonts-dejavu" }
+          - { image: "fedora:latest", install: "dnf install -yq xorg-x11-server-Xvfb xorg-x11-xauth python3-gobject gtk3 libXtst openssl dejavu-sans-fonts" }
+          - { image: "archlinux:latest", install: "pacman -Syu --noconfirm xorg-server-xvfb xorg-xauth python-gobject gtk3 libxtst openssl ttf-dejavu" }
+          - { image: "opensuse/tumbleweed:latest", install: "zypper -nq install xvfb-run xorg-x11-server-Xvfb xauth python3-gobject python3-gobject-Gdk typelib-1_0-Gtk-3_0 libXtst6 openssl dejavu-fonts" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux desktop test on ${{ matrix.image }}
+        env:
+          IMAGE: ${{ matrix.image }}
+          INSTALL: ${{ matrix.install }}
+        run: docker run --rm -v "$PWD:/w" -w /w "$IMAGE" sh -c "$INSTALL && xvfb-run -a -s '-screen 0 1280x800x24' python3 tests/linux_tests.py desktop /tmp/x.png"
   mac:
     runs-on: macos-latest
     timeout-minutes: 10
@@ -87,7 +106,7 @@ jobs:
           git commit -qm "Test screenshots"
           git push -qf origin screenshots
   release:
-    needs: [windows, linux, mac]
+    needs: [windows, linux, distros, mac]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     permissions:
