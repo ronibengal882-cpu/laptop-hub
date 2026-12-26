@@ -171,7 +171,7 @@ namespace LaptopHub
         /// <summary>A real drag with the mouse, through the connection: from a window on the laptop into the box.</summary>
         static void DragFiles(string root, Settings main, SavedPeer p, ScreenLink link, Tile tile, byte[] data, string file)
         {
-            Rectangle s = Screen.PrimaryScreen.Bounds, from = new Rectangle(40, 40, 260, 90); Form source = null; string note = "";
+            Rectangle s = Screen.PrimaryScreen.Bounds, from = new Rectangle(s.Width - 170, 120, 150, 90); Form source = null; string note = "";
             Thread th = new Thread(delegate()
             {
                 source = new Form(); source.FormBorderStyle = FormBorderStyle.None; source.StartPosition = FormStartPosition.Manual; source.Bounds = from; source.TopMost = true; source.BackColor = Color.Gold;
@@ -180,12 +180,12 @@ namespace LaptopHub
             });
             th.SetApartmentState(ApartmentState.STA); th.IsBackground = true; th.Start(); Until(delegate { return source != null && source.Visible; }, 5000);
             List<FileItem> got = null; link.FilesDropped += delegate(ScreenLink x, List<FileItem> f) { got = f; };
-            Rectangle box = DropBox.Area(); Point a = new Point(170, 85), z = new Point(box.X + box.Width / 2, box.Y + box.Height / 2);
+            Rectangle box = DropBox.Area(); Point a = new Point(from.X + 75, from.Y + 45), z = new Point(box.X + box.Width / 2, box.Y + box.Height / 2);
             Action<int, double> go = delegate(int act, double k)
             {
                 link.Mouse(act, (ushort)((a.X + (z.X - a.X) * k) * 65535 / (s.Width - 1)), (ushort)((a.Y + (z.Y - a.Y) * k) * 65535 / (s.Height - 1)), 0); Until(delegate { return false; }, 60);
             };
-            go(0, 0); note += " under the mouse " + At(a) + ";"; go(1, 0); for (int i = 1; i <= 20; i++) go(0, i / 20.0);
+            Until(delegate { return At(a).Contains("WindowsForms"); }, 5000); go(0, 0); note += " under the mouse " + At(a) + ";"; go(1, 0); for (int i = 1; i <= 20; i++) go(0, i / 20.0);
             Until(delegate { return false; }, 1200); lock (tile.Holder.Gate) tile.Holder.Bmp.Save(Path.Combine(root, "drag.png"), ImageFormat.Png);
             note += " at the box " + At(z) + " cursor " + Cursor.Position + ";"; go(2, 1); Until(delegate { return got != null; }, 5000); Console.WriteLine("drag:" + note);
             Check("a file dragged on the laptop's screen is offered to the main computer", Until(delegate { return got != null; }, 5000) && got.Count == 1 && got[0].Path == file && got[0].Size == data.Length);
