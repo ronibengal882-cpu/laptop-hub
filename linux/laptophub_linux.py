@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""LaptopHub for Linux: lets the main Windows computer see and control this laptop.
+"""LaptopHub for Linux and Mac: lets the main Windows computer see and control this laptop.
+
+Mac: runs in Terminal with the python3 of Apple's command line tools; asks for Screen Recording and Accessibility.
+Linux:
 
 Needs python3, GTK 3 (python3-gi, gir1.2-gtk-3.0), libXtst and openssl.
 Works in an X11 ("Xorg") session; Wayland does not allow one program to view or control the desktop.
@@ -19,6 +22,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -670,8 +674,183 @@ class X11Desktop:
                 self.x.XFlush(self.d)
 
 
+# Windows virtual key -> Mac key. Ctrl acts as Command, so Ctrl+C and Ctrl+V work as people expect; the right Ctrl is the Mac's Control.
+MAC_KEYS = {ord(c): k for c, k in zip("ASDFHGZXCVBQWERYTOUIPLJKNM1234657908", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 31, 32, 34, 35, 37, 38, 40, 45, 46,
+                                                                              18, 19, 20, 21, 22, 23, 26, 25, 29, 28])}
+MAC_KEYS.update({0x08: 51, 0x09: 48, 0x0D: 36, 0x10: 56, 0x11: 55, 0x12: 58, 0x14: 57, 0x1B: 53, 0x20: 49, 0x21: 116, 0x22: 121, 0x23: 119, 0x24: 115, 0x25: 123, 0x26: 126,
+                 0x27: 124, 0x28: 125, 0x2E: 117, 0x5B: 55, 0x5C: 55, 0x6A: 67, 0x6B: 69, 0x6D: 78, 0x6E: 65, 0x6F: 75, 0xA0: 56, 0xA1: 60, 0xA2: 55, 0xA3: 59, 0xA4: 58, 0xA5: 61,
+                 0xBA: 41, 0xBB: 24, 0xBC: 43, 0xBD: 27, 0xBE: 47, 0xBF: 44, 0xC0: 50, 0xDB: 33, 0xDC: 42, 0xDD: 30, 0xDE: 39})
+MAC_KEYS.update(zip(range(0x60, 0x6A), [82, 83, 84, 85, 86, 87, 88, 89, 91, 92]))
+MAC_KEYS.update(zip(range(0x70, 0x7C), [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]))
+MAC_FLAGS = {56: 0x20000, 60: 0x20000, 59: 0x40000, 58: 0x80000, 61: 0x80000, 55: 0x100000}
+
+
+class Point(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class Rect(ctypes.Structure):
+    _fields_ = [("at", Point), ("w", ctypes.c_double), ("h", ctypes.c_double)]
+
+
+def jpeg_width(d):
+    i = 2
+    while i + 9 < len(d):
+        kind, size = d[i + 1], struct.unpack(">H", d[i + 2:i + 4])[0]
+        if 0xC0 <= kind <= 0xCF and kind not in (0xC4, 0xC8, 0xCC):
+            return struct.unpack(">H", d[i + 7:i + 9])[0]
+        i += 2 + size
+    raise ValueError("not a picture")
+
+
+class MacDesktop:
+    """Screen through the Mac's own screencapture, mouse and keyboard through CoreGraphics."""
+
+    def __init__(self):
+        self.g = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        P, I, U, B = ctypes.c_void_p, ctypes.c_int32, ctypes.c_uint32, ctypes.c_bool
+        for name, res, args in (("CGMainDisplayID", U, []), ("CGDisplayBounds", Rect, [U]), ("CGEventCreate", P, [P]), ("CGEventGetLocation", Point, [P]),
+                                ("CGEventCreateMouseEvent", P, [P, U, Point, U]), ("CGEventCreateKeyboardEvent", P, [P, ctypes.c_uint16, B]),
+                                ("CGEventCreateScrollWheelEvent2", P, [P, U, U, I, I, I]), ("CGEventSetFlags", None, [P, ctypes.c_uint64]),
+                                ("CGEventSetIntegerValueField", None, [P, U, ctypes.c_int64]), ("CGEventPost", None, [U, P]), ("CFRelease", None, [P]),
+                                ("CGPreflightScreenCaptureAccess", B, []), ("CGRequestScreenCaptureAccess", B, []),
+                                ("CGPreflightPostEventAccess", B, []), ("CGRequestPostEventAccess", B, [])):
+            f = getattr(self.g, name)
+            f.restype, f.argtypes = res, args
+        self.lock, self.held, self.flags, self.last, self.clicks = threading.Lock(), None, 0, (0, 0, 0, 0), 1
+
+    def missing(self):
+        """Names of the permissions the person still has to give in System Settings."""
+        m = []
+        if not self.g.CGPreflightScreenCaptureAccess():
+            m.append("הקלטת מסך")
+        if not self.g.CGPreflightPostEventAccess():
+            m.append("נגישות")
+        return m
+
+    def ask(self):
+        self.g.CGRequestScreenCaptureAccess()
+        self.g.CGRequestPostEventAccess()
+
+    def grab(self, width, quality):
+        if not self.g.CGPreflightScreenCaptureAccess():
+            raise RuntimeError("no permission")  # the Mac would give a picture without any windows
+        with tempfile.TemporaryDirectory() as folder:
+            f = os.path.join(folder, "s.jpg")
+            subprocess.run(["screencapture", "-x", "-C", "-m", "-t", "jpg", f], check=True, timeout=10, stderr=subprocess.DEVNULL)
+            with open(f, "rb") as r:
+                d = r.read()
+            size = ["--resampleWidth", str(width)] if jpeg_width(d) > width else []
+            subprocess.run(["sips", *size, "-s", "format", "jpeg", "-s", "formatOptions", str(quality), f, "--out", f + ".out.jpg"],
+                           check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with open(f + ".out.jpg", "rb") as r:
+                return r.read()
+
+    def _post(self, e):
+        self.g.CGEventSetFlags(e, self.flags)
+        self.g.CGEventPost(0, e)
+        self.g.CFRelease(e)
+
+    def _at(self):
+        e = self.g.CGEventCreate(None)
+        p = self.g.CGEventGetLocation(e)
+        self.g.CFRelease(e)
+        return p
+
+    def mouse(self, action, x, y, wheel):
+        with self.lock:
+            b = self.g.CGDisplayBounds(self.g.CGMainDisplayID())
+            p = Point(b.at.x + x * (b.w - 1) / 65535, b.at.y + y * (b.h - 1) / 65535)
+            if action == 7:
+                if wheel:
+                    self._post(self.g.CGEventCreateScrollWheelEvent2(None, 1, 1, round(wheel / 40), 0, 0))
+                return
+            if action in (1, 3, 5):
+                t, lx, ly, a = self.last
+                self.clicks = self.clicks % 3 + 1 if a == action and time.monotonic() - t < 0.5 and abs(p.x - lx) + abs(p.y - ly) < 8 else 1
+                self.last, self.held = (time.monotonic(), p.x, p.y, action), action
+            self._button(action, p)
+            if action in (2, 4, 6):
+                self.held = None
+
+    def _button(self, action, p):
+        if action == 0:
+            kind, button = {None: (5, 0), 1: (6, 0), 3: (7, 1), 5: (27, 2)}[self.held]
+        else:
+            kind, button = {1: (1, 0), 2: (2, 0), 3: (3, 1), 4: (4, 1), 5: (25, 2), 6: (26, 2)}[action]
+        e = self.g.CGEventCreateMouseEvent(None, kind, p, button)
+        if action:
+            self.g.CGEventSetIntegerValueField(e, 1, self.clicks)  # a second quick click makes a double click
+        self._post(e)
+
+    def release(self, action):
+        with self.lock:
+            self._button(action + 1, self._at())
+            self.held = None
+
+    def key(self, vk, down, ext):
+        k = {0x11: 59, 0x12: 61, 0x0D: 76}.get(vk) if ext else None
+        k = MAC_KEYS.get(vk) if k is None else k
+        if k is None:
+            return
+        with self.lock:
+            f = MAC_FLAGS.get(k, 0)
+            self.flags = self.flags | f if down else self.flags & ~f
+            self._post(self.g.CGEventCreateKeyboardEvent(None, k, down))
+
+    def offer_box(self, take):
+        pass  # dragging out of the Mac's desktop is not ready yet; the files window works
+
+    def release_box(self):
+        pass
+
+
+def mac_main():
+    """On the Mac the program runs in the Terminal window."""
+    desktop = MacDesktop()
+    if desktop.missing():
+        desktop.ask()
+        print("\nצריך לאשר ל-Terminal שתי הרשאות, פעם אחת:\nSystem Settings > Privacy & Security > Screen Recording\nSystem Settings > Privacy & Security > Accessibility\n"
+              "אחר כך סוגרים את Terminal, פותחים אותו ומפעילים שוב.\nחסר עכשיו: " + ", ".join(desktop.missing()) + "\n")
+    home = os.path.expanduser("~")
+    agent = Agent(Settings(os.path.join(home, ".config", "laptophub")), desktop, os.path.join(home, "Downloads", "קבצים שהתקבלו"))
+    try:
+        agent.start()
+    except OSError:
+        sys.exit("לא הצלחתי להתחיל. אולי התוכנה כבר פתוחה.")
+    awake = subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])
+    print("מרכז הלפטופים - ה-Mac מוכן לחיבור\nשם: %s\nכתובת: %s\n\n1 = קוד חדש, 2 = נתק עכשיו ובטל גישה, 3 = יציאה (ואז Enter)\n" % (socket.gethostname(), local_ips()))
+
+    def show():
+        last = None
+        while not agent.stopped:
+            now = (agent.code, tuple(agent.viewers))
+            if now != last:
+                print("קוד חיבור: %s %s   |   %s" % (now[0][:4], now[0][4:], "צופה ושולט עכשיו: " + ", ".join(now[1]) if now[1] else "אף אחד לא צופה"), flush=True)
+                last = now
+            time.sleep(1)
+    threading.Thread(target=show, daemon=True).start()
+    try:
+        while True:
+            c = input().strip()
+            if c == "1":
+                agent.new_code()
+            elif c == "2":
+                agent.forget_all()
+                print("כל המחשבים נותקו והגישה שלהם בוטלה.")
+            elif c == "3":
+                break
+    except (EOFError, KeyboardInterrupt):
+        pass
+    finally:
+        agent.stop()
+        awake.terminate()
+
 def local_ips():
     try:
+        if sys.platform == "darwin":  # the Mac has no "hostname -I"
+            out = subprocess.run(["ifconfig"], stdout=subprocess.PIPE, timeout=5).stdout.decode()
+            return "  ,  ".join(a for a in re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)", out) if not a.startswith("127."))
         return "  ,  ".join(a for a in subprocess.run(["hostname", "-I"], stdout=subprocess.PIPE, timeout=5).stdout.decode().split() if ":" not in a)
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -741,6 +920,8 @@ def message(text):
 
 
 def main():
+    if sys.platform == "darwin":
+        return mac_main()
     try:
         import gi
         gi.require_version("Gtk", "3.0")
