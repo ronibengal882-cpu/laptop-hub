@@ -1,0 +1,113 @@
+# -*- coding: utf-8 -*-
+"""interop <Tests.exe>: the real Windows client against the Linux agent (pretend desktop), run on Windows.
+desktop <png>: the real X11 screen, mouse and keyboard, run under Xvfb on Linux."""
+import base64
+import ctypes
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "linux"))
+import laptophub_linux as hub
+
+failed = 0
+
+
+def check(name, ok):
+    global failed
+    print(("PASS " if ok else "FAIL ") + name, flush=True)
+    failed += not ok
+
+
+class Pretend:
+    JPG = base64.b64decode(
+        "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////"
+        "wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==")
+
+    def __init__(self):
+        self.log = []
+
+    def grab(self, w, q):
+        return self.JPG
+
+    def mouse(self, *a):
+        self.log.append(("mouse",) + a)
+
+    def key(self, *a):
+        self.log.append(("key",) + a)
+
+    def release(self, b):
+        self.log.append(("release", b))
+
+
+def interop(exe):
+    root = tempfile.mkdtemp()
+    d = Pretend()
+    a = hub.Agent(hub.Settings(os.path.join(root, "agent")), d, os.path.join(root, "in"))
+    a.start("127.0.0.1", 0, 47914)
+    r = subprocess.run([exe, os.path.join(root, "win"), "interop", str(a.port), a.code, os.path.join(root, "in")], timeout=90)
+    check("Windows client works with the Linux agent", r.returncode == 0)
+    time.sleep(0.5)
+    check("mouse press arrived", ("mouse", 1, 100, 200, 0) in d.log)
+    check("key arrived with its extended flag", ("key", 0x25, True, True) in d.log)
+    check("held key and button released on disconnect", ("key", 0x25, False, True) in d.log and ("release", 1) in d.log)
+    check("no partial files left", not [f for f in os.listdir(os.path.join(root, "in")) if f.endswith(".part")])
+    a.stop()
+
+
+def desktop(png):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, Gtk
+    d = hub.X11Desktop()
+    a = hub.Agent(hub.Settings(tempfile.mkdtemp()), d, tempfile.mkdtemp())
+    a.start("127.0.0.1", 0, 47915)
+    check("certificate and code created", len(a.id) == 64 and len(a.code) == 8)
+    w = hub.build_window(a)
+    w.show_all()
+
+    def spin(sec):
+        end = time.time() + sec
+        while time.time() < end:
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+            time.sleep(0.01)
+    spin(1)
+    j = d.grab_now(480, 60)
+    check("screen captured as a small JPEG", j[:2] == b"\xff\xd8" and len(j) > 1500)
+    d.mouse(0, 32768, 32768, 0)
+    spin(0.3)
+    root = Gdk.get_default_root_window()
+    _, x, y, _ = root.get_device_position(Gdk.Display.get_default().get_default_seat().get_pointer())
+    check("mouse arrives at the right place", abs(x - root.get_width() / 2) < 3 and abs(y - root.get_height() / 2) < 3)
+    keymap = (ctypes.c_char * 32)()
+    d.x.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char * 32]
+
+    def is_down(vk):
+        c = d.x.XKeysymToKeycode(d.d, hub.keysym(vk, False))
+        d.x.XQueryKeymap(d.d, keymap)
+        return bool(keymap.raw[c // 8] >> (c % 8) & 1)
+    good = True
+    for vk in (0x41, 0x30, 0x10, 0x26, 0xBC):
+        d.key(vk, True, False)
+        time.sleep(0.05)
+        good &= is_down(vk)
+        d.key(vk, False, False)
+        time.sleep(0.05)
+        good &= not is_down(vk)
+    check("keys go down and up", good)
+    check("unsafe names cleaned", hub.safe_name("..\\..\\a/b.txt") == "b.txt" and hub.safe_name("..") == "קובץ_" and hub.safe_name("a:b") == "a_b")
+    p = Gdk.pixbuf_get_from_window(root, 0, 0, root.get_width(), root.get_height())
+    p.savev(png, "png", [], [])
+    a.stop()
+
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    {"interop": interop, "desktop": desktop}[sys.argv[1]](sys.argv[2])
+    print("ALL PASSED" if not failed else "%d FAILED" % failed)
+    sys.exit(1 if failed else 0)
