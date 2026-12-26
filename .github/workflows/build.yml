@@ -14,6 +14,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Check that it needs only .NET 4.5, which Windows 8 and 8.1 include
+        shell: powershell
+        run: |
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net45 -Version 1.0.3 -OutputDirectory "$env:RUNNER_TEMP\refs" | Out-Null
+          $d = (Get-ChildItem "$env:RUNNER_TEMP\refs" -Recurse -Filter mscorlib.dll | Select-Object -First 1).DirectoryName
+          if (-not $d) { throw 'reference assemblies missing' }
+          $r = 'mscorlib','System','System.Core','System.Xml','System.Drawing','System.Windows.Forms','System.Security' | ForEach-Object { "/r:$d\$_.dll" }
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /noconfig /nostdlib /codepage:65001 /target:winexe /main:LaptopHub.Program "/out:$env:RUNNER_TEMP\net45.exe" $r Protocol.cs Agent.cs Client.cs Ui.cs
+          if ($LASTEXITCODE) { exit 1 }
       - name: Build and test
         shell: powershell
         run: |
