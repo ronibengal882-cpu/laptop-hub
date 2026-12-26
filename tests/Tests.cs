@@ -65,6 +65,9 @@ namespace LaptopHub
             a1.Start(IPAddress.Loopback, 0, 47912); a2.Start(IPAddress.Loopback, 0, 47913);
 
             List<Found> f = Net.Discover(600, new IPAddress[] { IPAddress.Loopback }, 47912);
+            Check("code key matches the published PBKDF2 test vector", Crypto.Fingerprint(Crypto.Pbkdf2("password", System.Text.Encoding.ASCII.GetBytes("salt"), 4096)) == Crypto.Fingerprint(Convert.FromBase64String("xeR41ZKIyEGqUw22hFxMjZYok6ABzk4RpJY4c6qYE0o=")));
+            using (System.Security.Cryptography.X509Certificates.X509Certificate2 own = Settings.Load(Path.Combine(root, "cert")).GetCertificate())
+                Check("own certificate is valid for 20 years, SHA-256, with its key", own.HasPrivateKey && own.SignatureAlgorithm.Value == "1.2.840.113549.1.1.11" && own.NotAfter.Year == DateTime.UtcNow.AddYears(20).Year && own.Subject == "CN=LaptopHub");
             Check("discovery finds the laptop", f.Count == 1 && f[0].Id == a1.Id && f[0].Port == a1.Port);
 
             string good = a1.Code, wrong = good == "00000000" ? "11111111" : "00000000";

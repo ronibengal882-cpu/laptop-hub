@@ -4,6 +4,8 @@ desktop <png>: the real X11 screen, mouse and keyboard, run under Xvfb on Linux.
 import base64
 import ctypes
 import os
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -78,6 +80,19 @@ def desktop(png):
     spin(1)
     j = d.grab_now(480, 60)
     check("screen captured as a small JPEG", j[:2] == b"\xff\xd8" and len(j) > 1500)
+    from gi.repository import GdkPixbuf
+    ld = GdkPixbuf.PixbufLoader()
+    ld.write(d.grab_now(1920, 78))
+    ld.close()
+    r0 = Gdk.get_default_root_window()
+    check("the whole Linux desktop is captured", (ld.get_pixbuf().get_width(), ld.get_pixbuf().get_height()) == (r0.get_width(), r0.get_height()))
+    c = ssl.create_default_context()
+    c.check_hostname = False
+    c.verify_mode = ssl.CERT_NONE
+    c.maximum_version = ssl.TLSVersion.TLSv1_2
+    c.set_ciphers("ECDHE-RSA-AES128-SHA256")  # what Windows 7 and 8 offer
+    with socket.create_connection(("127.0.0.1", a.port), 5) as raw, c.wrap_socket(raw) as t:
+        check("encryption of older Windows versions accepted", t.version() == "TLSv1.2")
     d.mouse(0, 32768, 32768, 0)
     spin(0.3)
     root = Gdk.get_default_root_window()
