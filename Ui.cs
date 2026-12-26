@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("מרכז הלפטופים")]
 [assembly: AssemblyProduct("מרכז הלפטופים")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 
 namespace LaptopHub
@@ -365,7 +365,7 @@ namespace LaptopHub
             view = new ScreenView(Holder); view.Dock = DockStyle.Fill; view.Cursor = Cursors.Hand; view.Font = Ui.F(11, false);
             view.Click += delegate { if (Link.State == LinkState.On) OpenViewer(); else if (Link.State == LinkState.Off) Link.Start(); };
             toggle = Ui.Btn("חבר", true, delegate { if (Link.State == LinkState.Off) Link.Start(); else Link.Stop(); });
-            FlowLayoutPanel bar = Ui.Bar(DockStyle.Bottom, toggle, Ui.Btn("עבוד בו", false, delegate { OpenViewer(); }),
+            FlowLayoutPanel bar = Ui.Bar(DockStyle.Bottom, toggle, Ui.Btn("ראה מסך", false, delegate { OpenViewer(); }),
                 Ui.Btn("קבצים", false, delegate { if (FilesAsked != null) FilesAsked(this); }), Ui.Btn("הסר", false, delegate { if (RemoveAsked != null) RemoveAsked(this); }));
             bar.WrapContents = false;
             Controls.Add(view); Controls.Add(bar); Controls.Add(title);
@@ -390,7 +390,7 @@ namespace LaptopHub
             {
                 Viewer = new ViewerForm(this);
                 Viewer.FormClosed += delegate { Viewer = null; Link.Big = false; };
-                Link.Big = true; Viewer.Show();
+                Link.Big = true; Viewer.Show(); Viewer.Full(); // the whole laptop screen at once
             }
             Viewer.Activate(); Show_();
         }
@@ -449,7 +449,7 @@ namespace LaptopHub
             for (int i = k.Length - 1; i >= 0; i--) view.KeyOut((ushort)k[i], false, k[i] == 0x5B);
             view.Focus();
         }
-        void Full()
+        public void Full()
         {
             full = !full;
             if (full) { before = WindowState; WindowState = FormWindowState.Normal; FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Maximized; }
@@ -502,7 +502,7 @@ namespace LaptopHub
         {
             Tile[] t = Tiles(); int on = 0; foreach (Tile x in t) if (x.Link.State == LinkState.On) on++;
             empty.Visible = t.Length == 0; flow.Visible = t.Length > 0;
-            status.Text = t.Length == 0 ? "" : "מחוברים " + on + " מתוך " + t.Length + "   |   לחיצה על מסך פותחת אותו לעבודה. אפשר גם לגרור קובץ על לפטופ.";
+            status.Text = t.Length == 0 ? "" : "מחוברים " + on + " מתוך " + t.Length + "   |   לחיצה על מסך מציגה את כולו ומאפשרת לעבוד בו. אפשר גם לגרור קובץ על לפטופ.";
         }
 
         void AddLaptop()
