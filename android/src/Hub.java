@@ -267,7 +267,7 @@ final class Hub {
         String used = null, entry = null;
         if (pair) {
             used = code();
-            key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec(used.toCharArray(), salt, 200000, 256)).getEncoded();
+            key = derive(used, salt);
         } else {
             entry = saved.getString(mid, null);
             if (entry != null) key = unhex(entry);
@@ -294,6 +294,19 @@ final class Hub {
         ch.send(ACCEPT, new Out().raw(proof(key, "server", tr)).text(name()).i32(token.length).raw(token).text(remote).done());
         name = name.replaceAll("\\p{Cntrl}", "");
         return new String[] {purpose, mid, name.isEmpty() ? "?" : name.substring(0, Math.min(40, name.length()))};
+    }
+
+    private static byte[] derive(String code, byte[] salt) throws Exception {
+        if (Build.VERSION.SDK_INT >= 26) return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec(code.toCharArray(), salt, 200000, 256)).getEncoded();
+        Mac m = Mac.getInstance("HmacSHA256"); // older phones have no PBKDF2 with SHA-256, so the same steps are done here
+        m.init(new SecretKeySpec(code.getBytes(StandardCharsets.US_ASCII), "HmacSHA256"));
+        m.update(salt);
+        byte[] u = m.doFinal(new byte[] {0, 0, 0, 1}), t = u.clone();
+        for (int i = 1; i < 200000; i++) {
+            u = m.doFinal(u);
+            for (int j = 0; j < 32; j++) t[j] ^= u[j];
+        }
+        return t;
     }
 
     private static byte[] proof(byte[] key, String role, byte[] tr) throws Exception {

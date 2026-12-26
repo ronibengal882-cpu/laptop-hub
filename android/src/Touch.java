@@ -46,7 +46,7 @@ public final class Touch extends AccessibilityService {
         }
     }
     private void line(float x, float y) { if (Math.abs(x - lastX) + Math.abs(y - lastY) > 6) { path.lineTo(x, y); lastX = x; lastY = y; } }
-    private void send(Path p, long ms) { dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p, 0, ms)).build(), null, null); }
+    private void send(Path p, long ms) { if (Build.VERSION.SDK_INT >= 24) dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p, 0, ms)).build(), null, null); }
     synchronized void release() { path = null; shift = false; }
 
     synchronized void key(int vk, boolean down) {
@@ -57,7 +57,7 @@ public final class Touch extends AccessibilityService {
         AccessibilityNodeInfo root = getRootInActiveWindow(), n = root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (n == null || !n.isEditable()) return;
         if (vk == 0x0D) { if (Build.VERSION.SDK_INT >= 30) n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId()); return; }
-        String t = n.getText() == null || n.isShowingHintText() ? "" : n.getText().toString();
+        String t = n.getText() == null || Build.VERSION.SDK_INT >= 26 && n.isShowingHintText() ? "" : n.getText().toString();
         if (vk == 0x08) {
             if (t.isEmpty()) return;
             t = t.substring(0, t.length() - 1);

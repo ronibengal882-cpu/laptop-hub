@@ -7,16 +7,23 @@ import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
-/** Pictures and videos can be fetched; files that are sent land in Downloads. Android keeps other apps' files closed. */
+/** Up to Android 9 received files are plain files in Download/LaptopHub; later versions go through MediaStore.
+ *  Pictures and videos can be fetched; files that are sent land in Downloads. Android keeps other apps' files closed. */
 final class Files {
     private final ContentResolver cr;
     private final Hub.Channel ch;
+    private static final boolean OLD = Build.VERSION.SDK_INT < 29;
+    private static File folder() { return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "LaptopHub"); }
     Files(Context c, Hub.Channel ch) { cr = c.getContentResolver(); this.ch = ch; }
 
     void run() throws IOException {
@@ -37,6 +44,13 @@ final class Files {
                     .text("קבצים שהתקבלו").text("received").bool(true).i64(0).done());
             return;
         }
+        if (OLD && path.equals("received")) {
+            File[] l = folder().listFiles();
+            Hub.Out o = new Hub.Out().i32(l == null ? 0 : l.length);
+            if (l != null) for (File f : l) o.text(f.getName()).text("file:" + f.getName()).bool(false).i64(f.length());
+            ch.send(Hub.LIST_RESULT, o.done());
+            return;
+        }
         Uri u = path.equals("images") ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI : path.equals("video") ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                 : path.equals("received") ? MediaStore.Downloads.EXTERNAL_CONTENT_URI : null;
         if (u == null) { error("לא נמצא."); return; }
@@ -54,6 +68,12 @@ final class Files {
     }
 
     private void get(String path) throws IOException {
+        if (OLD && path.startsWith("file:")) {
+            File f = new File(folder(), bare(path.substring(5)));
+            if (!f.isFile()) { error("לא נמצא."); return; }
+            try (InputStream in = new FileInputStream(f)) { stream(in, f.length()); }
+            return;
+        }
         AssetFileDescriptor f;
         try {
             if (!path.startsWith("content://media/external/")) throw new IOException("not a media file");
@@ -61,24 +81,50 @@ final class Files {
             if (f == null || f.getLength() < 0) throw new IOException("no size");
         } catch (IOException | SecurityException e) { error("אי אפשר לפתוח את הקובץ."); return; }
         try (AssetFileDescriptor g = f; InputStream in = g.createInputStream()) {
-            long left = g.getLength();
-            ch.send(Hub.OK, new Hub.Out().i64(left).done());
-            byte[] b = new byte[256 * 1024];
-            while (left > 0) {
-                int n = in.read(b, 0, (int) Math.min(b.length, left));
-                if (n < 0) throw new IOException("file changed");
-                ch.send(Hub.DATA, b, n);
-                left -= n;
-            }
-            ch.send(Hub.END, new byte[0]);
+            stream(in, g.getLength());
         }
+    }
+    private void stream(InputStream in, long left) throws IOException {
+        ch.send(Hub.OK, new Hub.Out().i64(left).done());
+        byte[] b = new byte[256 * 1024];
+        while (left > 0) {
+            int n = in.read(b, 0, (int) Math.min(b.length, left));
+            if (n < 0) throw new IOException("file changed");
+            ch.send(Hub.DATA, b, n);
+            left -= n;
+        }
+        ch.send(Hub.END, new byte[0]);
+    }
+    private static String bare(String name) { return name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1); }
+    private void receive(OutputStream out, long size) throws IOException {
+        ch.send(Hub.OK, new byte[0]);
+        long done = 0;
+        while (true) {
+            Hub.Msg m = ch.read();
+            if (m.kind == Hub.END) break;
+            done += m.body.length;
+            if (m.kind != Hub.DATA || done > size) throw new IOException("bad transfer");
+            out.write(m.body);
+        }
+        if (done != size) throw new IOException("incomplete");
     }
 
     private void put(String name, long size) throws IOException {
-        name = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1).replaceAll("[\\p{Cntrl}\"<>|:*?]", "_").trim();
+        name = bare(name).replaceAll("[\\p{Cntrl}\"<>|:*?]", "_").trim();
         if (name.length() > 80) name = name.substring(0, 50) + name.substring(name.length() - 30);
         if (name.isEmpty() || name.startsWith(".")) name = "file_" + name;
         if (size < 0 || Environment.getExternalStorageDirectory().getUsableSpace() < size + 50L * 1024 * 1024) { error("אין מספיק מקום פנוי בטלפון."); return; }
+        if (OLD) {
+            File d = folder(), f = new File(d, name);
+            for (int i = 2; f.exists(); i++) f = new File(d, "(" + i + ") " + name); // never overwrite
+            boolean whole = false;
+            d.mkdirs();
+            OutputStream o;
+            try { o = new FileOutputStream(f); } catch (IOException e) { error("הטלפון לא אישר לשמור קבצים."); return; }
+            try (OutputStream out = o) { receive(out, size); whole = true; } finally { if (!whole) f.delete(); }
+            ch.send(Hub.OK, new Hub.Out().text("Download/LaptopHub/" + f.getName()).done());
+            return;
+        }
         ContentValues v = new ContentValues();
         v.put("_display_name", name);
         v.put("relative_path", Environment.DIRECTORY_DOWNLOADS + "/LaptopHub");
@@ -87,16 +133,7 @@ final class Files {
         if (u == null) { error("לא הצלחתי לשמור את הקובץ."); return; }
         boolean ok = false;
         try (OutputStream out = cr.openOutputStream(u)) {
-            ch.send(Hub.OK, new byte[0]);
-            long done = 0;
-            while (true) {
-                Hub.Msg m = ch.read();
-                if (m.kind == Hub.END) break;
-                done += m.body.length;
-                if (m.kind != Hub.DATA || done > size) throw new IOException("bad transfer");
-                out.write(m.body);
-            }
-            if (done != size) throw new IOException("incomplete");
+            receive(out, size);
             ok = true;
         } finally { if (!ok) cr.delete(u, null, null); }
         v = new ContentValues();

@@ -73,7 +73,7 @@ public final class MainActivity extends Activity {
 
     private void ask() {
         requestPermissions(Build.VERSION.SDK_INT >= 33 ? new String[] {Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO}
-                : new String[] {Manifest.permission.READ_EXTERNAL_STORAGE}, 1); // the answer, yes or no, leads to the screen question
+                : new String[] {Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1); // the answer, yes or no, leads to the screen question
     }
     @Override public void onRequestPermissionsResult(int r, String[] p, int[] g) {
         if (r != 1) return;
@@ -81,7 +81,9 @@ public final class MainActivity extends Activity {
         startActivityForResult(Build.VERSION.SDK_INT >= 34 ? m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay()) : m.createScreenCaptureIntent(), 2);
     }
     @Override protected void onActivityResult(int r, int result, Intent data) {
-        if (r == 2 && result == RESULT_OK && data != null) startForegroundService(new Intent(this, ShareService.class).putExtra("code", result).putExtra("data", data));
+        if (r != 2 || result != RESULT_OK || data == null) return;
+        Intent i = new Intent(this, ShareService.class).putExtra("code", result).putExtra("data", data);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
     }
 
     @Override protected void onResume() { super.onResume(); tick(); }
@@ -94,13 +96,13 @@ public final class MainActivity extends Activity {
         title.setText(h != null ? "הטלפון מוכן לחיבור" : on ? "מתחיל..." : "מרכז הלפטופים");
         code.setText(h == null ? "" : c.substring(0, 4) + " " + c.substring(4));
         note.setText(h == null ? "כדי לראות את מסך הטלפון במחשב, לחצו על \"התחל שיתוף\" ואשרו את שיתוף כל המסך.\n" + ShareService.problem
-                : "במחשב הראשי לוחצים על +, בוחרים את הטלפון ומקלידים את הקוד. הקוד מתחלף כל 10 דקות.\nשם: " + Hub.name() + "\nכתובת: " + String.join(" , ", Hub.addresses())
+                : "במחשב הראשי לוחצים על +, בוחרים את הטלפון ומקלידים את הקוד. הקוד מתחלף כל 10 דקות.\nשם: " + Hub.name() + "\nכתובת: " + android.text.TextUtils.join(" , ", Hub.addresses())
                 + (Touch.current == null ? "\n\nכרגע המחשב רק רואה את המסך." : "\n\nהמחשב יכול גם לשלוט בטלפון."));
         List<String> v = h == null ? null : h.viewers();
-        who.setText(v == null || v.isEmpty() ? "" : "● צופה עכשיו: " + String.join(", ", v));
+        who.setText(v == null || v.isEmpty() ? "" : "● צופה עכשיו: " + android.text.TextUtils.join(", ", v));
         share.setText(on ? "הפסק שיתוף" : "התחל שיתוף");
         fresh.setVisibility(h == null ? View.GONE : View.VISIBLE);
         drop.setVisibility(h == null ? View.GONE : View.VISIBLE);
-        control.setVisibility(Touch.current == null ? View.VISIBLE : View.GONE);
+        control.setVisibility(Touch.current == null && Build.VERSION.SDK_INT >= 24 ? View.VISIBLE : View.GONE);
     }
 }

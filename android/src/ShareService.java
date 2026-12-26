@@ -18,6 +18,7 @@ import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -41,12 +42,13 @@ public final class ShareService extends Service implements Hub.Device {
 
     @Override public int onStartCommand(Intent i, int flags, int startId) {
         if (i == null || "stop".equals(i.getAction())) { stopSelf(); return START_NOT_STICKY; }
-        getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("share", "שיתוף המסך", NotificationManager.IMPORTANCE_LOW));
+        boolean channels = Build.VERSION.SDK_INT >= 26;
+        if (channels) getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("share", "שיתוף המסך", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, ShareService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
-        startForeground(1, new Notification.Builder(this, "share").setSmallIcon(android.R.drawable.ic_menu_share).setContentTitle("המסך של הטלפון משותף")
-                .setContentText("רק מחשב שחובר עם הקוד יכול לראות אותו").setContentIntent(open).addAction(new Notification.Action.Builder(null, "הפסקת השיתוף", stop).build()).build(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        Notification shown = (channels ? new Notification.Builder(this, "share") : new Notification.Builder(this)).setSmallIcon(android.R.drawable.ic_menu_share).setContentTitle("המסך של הטלפון משותף")
+                .setContentText("רק מחשב שחובר עם הקוד יכול לראות אותו").setContentIntent(open).addAction(new Notification.Action.Builder(null, "הפסקת השיתוף", stop).build()).build();
+        if (Build.VERSION.SDK_INT >= 29) startForeground(1, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION); else startForeground(1, shown);
         if (current != null) return START_NOT_STICKY;
         current = this;
         problem = "";
