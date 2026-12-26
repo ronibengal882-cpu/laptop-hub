@@ -53,13 +53,24 @@
 
 ### Linux
 
-ב-Ubuntu, Mint ודומיהם:
+רואים את כל שולחן העבודה של הלפטופ ועובדים בו, מהמחשב הראשי שמריץ Windows. מתקינים פעם אחת את הרכיבים:
 
 ```bash
+# Ubuntu, Mint, Debian
 sudo apt install python3-gi gir1.2-gtk-3.0 libxtst6 openssl
+# Fedora
+sudo dnf install python3-gobject gtk3 libXtst openssl
+# Arch, Manjaro
+sudo pacman -S python-gobject gtk3 libxtst openssl
+```
+
+ואז מפעילים:
+
+```bash
 python3 laptophub_linux.py
 ```
 
+הבדיקות האוטומטיות רצות על Ubuntu. הפצות אחרות עוד לא נוסו. אם המחשב עובד במצב Wayland, בוחרים במסך הכניסה "Xorg" או "X11", אם האפשרות קיימת.
 ## מחוץ לבית, למשל מהעבודה
 
 גם מהעבודה רואים את כל המסך של הלפטופ שבבית, עובדים בו עם העכבר והמקלדת ומעבירים קבצים, בדיוק כמו בבית.
