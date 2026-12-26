@@ -168,9 +168,63 @@ def desktop(png):
     a.stop()
 
 
+def mac(png):
+    d = hub.MacDesktop()
+    print("permissions still missing:", d.missing())
+    a = hub.Agent(hub.Settings(tempfile.mkdtemp()), d, tempfile.mkdtemp())
+    a.start("127.0.0.1", 0, 47915)
+    check("certificate and code created", len(a.id) == 64 and len(a.code) == 8)
+    b = d.g.CGDisplayBounds(d.g.CGMainDisplayID())
+    d.mouse(0, 32768, 32768, 0)
+    time.sleep(0.5)
+    p = d._at()
+    check("mouse arrives at the right place", abs(p.x - b.w / 2) < 3 and abs(p.y - b.h / 2) < 3)
+    state = d.g.CGEventSourceKeyState
+    state.restype, state.argtypes = ctypes.c_bool, [ctypes.c_int32, ctypes.c_uint16]
+    good = True
+    for vk, k in ((0x41, 0), (0x10, 56), (0x26, 126)):
+        d.key(vk, True, False)
+        time.sleep(0.2)
+        good &= state(0, k)
+        d.key(vk, False, False)
+        time.sleep(0.2)
+        good &= not state(0, k)
+    check("keys go down and up", good)
+
+    # the whole way: login with the code over the encrypted connection, then a picture
+    c = ssl.create_default_context()
+    c.check_hostname, c.verify_mode = False, ssl.CERT_NONE
+
+    def login(purpose, pair, key):
+        t = c.wrap_socket(socket.create_connection(("127.0.0.1", a.port), 20))
+        ch = hub.Channel(t)
+        ch.limit = 32 * 1024 * 1024
+        me, cn = "m" * 32, os.urandom(32)
+        ch.send(hub.HELLO, hub.Writer().boolean(pair).text(purpose).text(me).text("test").raw(cn).done())
+        r = ch.expect(hub.CHALLENGE)
+        sn, salt = r.raw(32), r.raw(16)
+        if pair:
+            key = hub.hashlib.pbkdf2_hmac("sha256", key.encode(), salt, hub.ITERATIONS, 32)
+        ch.send(hub.PROOF, hub.proof(key, "client", hub.transcript(pair, purpose, me, "test", cn, sn, salt, a.id)))
+        r = ch.expect(hub.ACCEPT)
+        r.raw(32), r.text()
+        return ch, r.raw(r.i32())
+    _, token = login("pair", True, a.code)
+    ch, _ = login("screen", False, token)
+    began = time.time()
+    ch.send(hub.FRAME_REQUEST, hub.Writer().i32(1920).i32(78).boolean(True).done())
+    kind, jpg = ch.read()
+    print("picture took %.2f seconds" % (time.time() - began))
+    check("the Mac's screen arrives through the connection", kind == hub.FRAME and hub.jpeg_width(jpg) >= min(1920, b.w))
+    if kind == hub.FRAME:
+        with open(png, "wb") as f:
+            f.write(jpg)
+    a.stop()
+
+
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    {"interop": interop, "desktop": desktop}[sys.argv[1]](sys.argv[2])
+    {"interop": interop, "desktop": desktop, "mac": mac}[sys.argv[1]](sys.argv[2])
     print("ALL PASSED" if not failed else "%d FAILED" % failed)
     sys.exit(1 if failed else 0)
