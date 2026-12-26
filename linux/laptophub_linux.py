@@ -27,7 +27,7 @@ import uuid
 PORT, DISCOVERY_PORT = 47801, 47802
 ASK, REPLY = b"LAPTOPHUB1?", "LAPTOPHUB1!"
 HELLO, CHALLENGE, PROOF, ACCEPT, REJECT = 1, 2, 3, 4, 5
-FRAME, FRAME_REQUEST, FRAME_SAME, FRAME_UNAVAILABLE, MOUSE, KEY = 20, 21, 22, 23, 24, 25
+FRAME, FRAME_REQUEST, FRAME_SAME, FRAME_UNAVAILABLE, MOUSE, KEY, DROP_READY, DROPPED = 20, 21, 22, 23, 24, 25, 26, 27
 LIST, LIST_RESULT, GET, PUT, OK, DATA, END, ERROR = 40, 41, 42, 43, 44, 45, 46, 47
 ITERATIONS, CHUNK = 200000, 256 * 1024
 
@@ -328,11 +328,14 @@ class Agent:
     def _screen(self, ch):
         ch.s.settimeout(30)  # the viewer asks for a frame at least every few seconds
         last, keys, buttons = None, set(), set()
+        drops, ready, press = [], False, (0, 0)
         try:
             while True:
                 kind, body = ch.read()
                 r = Reader(body)
                 if kind == FRAME_REQUEST:
+                    while drops:
+                        ch.send(DROPPED, self._items(drops.pop(0)))
                     width, quality, fresh = max(160, min(7680, r.i32())), max(20, min(95, r.i32())), r.boolean()
                     try:
                         jpg = self.desktop.grab(width, quality)
@@ -353,6 +356,14 @@ class Agent:
                             buttons.add(action)
                         elif action in (2, 4, 6):
                             buttons.discard(action - 1)
+                        if ready and action == 1:
+                            press = (x, y)
+                        elif ready and action == 2:
+                            self.desktop.release_box()
+                        elif ready and action == 0 and 1 in buttons and abs(x - press[0]) + abs(y - press[1]) > 1500:
+                            self.desktop.offer_box(drops.append)
+                elif kind == DROP_READY:  # the viewer knows how to fetch dropped files
+                    ready = True
                 elif kind == KEY:
                     k = (r.u16(), None)
                     down, ext = r.boolean(), r.boolean()
@@ -364,6 +375,16 @@ class Agent:
                 self.desktop.key(vk, False, ext)
             for b in buttons:
                 self.desktop.release(b)
+            if ready:
+                self.desktop.release_box()
+
+    @staticmethod
+    def _items(paths):
+        found = [p for p in paths if os.path.isdir(p) or os.path.isfile(p)][:1000]
+        w = Writer().i32(len(found))
+        for p in found:
+            w.text(os.path.basename(p.rstrip("/"))).text(p).boolean(os.path.isdir(p)).i64(0 if os.path.isdir(p) else os.path.getsize(p))
+        return w.done()
 
     def _files(self, ch):
         ch.s.settimeout(None)  # an open file window may stay idle
@@ -375,7 +396,9 @@ class Agent:
             elif kind == GET:
                 self._get(ch, r.text())
             elif kind == PUT:
-                self._put(ch, r.text(), r.i64())
+                name, size = r.text(), r.i64()
+                desk = r.at < len(r.d) and r.boolean()  # older main computers do not send this
+                self._put(ch, name, size, user_dir("DESKTOP", "Desktop") if desk else self.receive_to)
             else:
                 raise ValueError("unknown request")
 
@@ -430,11 +453,11 @@ class Agent:
                 left -= len(d)
             ch.send(END)
 
-    def _put(self, ch, name, size):
-        part = os.path.join(self.receive_to, uuid.uuid4().hex + ".part")
+    def _put(self, ch, name, size, folder):
+        part = os.path.join(folder, uuid.uuid4().hex + ".part")
         try:
-            os.makedirs(self.receive_to, exist_ok=True)
-            if size < 0 or shutil.disk_usage(self.receive_to).free < size + 50 * 1024 * 1024:
+            os.makedirs(folder, exist_ok=True)
+            if size < 0 or shutil.disk_usage(folder).free < size + 50 * 1024 * 1024:
                 raise OSError("אין מספיק מקום פנוי בלפטופ.")
             f = open(part, "xb")
         except OSError as e:
@@ -455,10 +478,10 @@ class Agent:
                     raise ValueError("incomplete")
             stem, ext = os.path.splitext(safe_name(name))
             with self.lock:  # choose a free name, never overwrite
-                i, final = 1, os.path.join(self.receive_to, stem + ext)
+                i, final = 1, os.path.join(folder, stem + ext)
                 while os.path.lexists(final):
                     i += 1
-                    final = os.path.join(self.receive_to, "%s (%d)%s" % (stem, i, ext))
+                    final = os.path.join(folder, "%s (%d)%s" % (stem, i, ext))
                 os.rename(part, final)
         except BaseException:
             if os.path.exists(part):
@@ -535,6 +558,62 @@ class X11Desktop:
         if not self.d:
             raise RuntimeError("no display")
         self.lock = threading.Lock()
+        self.box = self.take = self.hiding = None
+
+    def offer_box(self, take):
+        """Shows a box on the screen while something is dragged; dropped file paths go to take()."""
+        from gi.repository import GLib
+        GLib.idle_add(self._show_box, take)
+
+    def release_box(self):
+        from gi.repository import GLib
+        GLib.idle_add(self._hide_box)
+
+    def _show_box(self, take):
+        from gi.repository import Gdk, Gio, GLib, Gtk
+        self.take = take
+        if self.hiding:
+            GLib.source_remove(self.hiding)
+            self.hiding = None
+        if not self.box:
+            self.box = Gtk.Window(type=Gtk.WindowType.POPUP)
+            l = Gtk.Label()
+            l.set_markup('<span size="15000" weight="bold" foreground="white">שחרר כאן קבצים כדי להעביר למחשב שממנו מתחברים</span>')
+            self.box.add(l)
+            l.show()
+            css = Gtk.CssProvider()
+            css.load_from_data(b"window { background-color: #005cb8; }")
+            self.box.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            self.box.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
+            self.box.drag_dest_add_uri_targets()
+
+            def received(_w, _c, _x, _y, data, _i, _t):
+                paths = [p for p in (Gio.File.new_for_uri(u).get_path() for u in data.get_uris() or []) if p]
+                if paths and self.take:
+                    self.take(paths)
+            self.box.connect("drag-data-received", received)
+        if not self.box.get_visible():
+            x, y, w, h = self.box_area()
+            self.box.set_size_request(w, h)
+            self.box.move(x, y)
+            self.box.show()
+        return False
+
+    def _hide_box(self):
+        from gi.repository import GLib
+        if self.box and self.box.get_visible() and not self.hiding:
+            def gone():
+                self.hiding = self.take = None
+                self.box.hide()
+                return False
+            self.hiding = GLib.timeout_add(700, gone)
+        return False
+
+    def box_area(self):
+        s = self.x.XDefaultScreen(self.d)
+        w, h = self.x.XDisplayWidth(self.d, s), self.x.XDisplayHeight(self.d, s)
+        bw, bh = min(w // 2, 760), max(70, h // 9)
+        return (w - bw) // 2, h - bh - 70, bw, bh
 
     def grab(self, width, quality):
         from gi.repository import GLib
