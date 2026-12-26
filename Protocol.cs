@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -150,7 +150,19 @@ namespace LaptopHub
 
         public static byte[] CodeKey(string code, byte[] salt)
         {
-            using (Rfc2898DeriveBytes d = new Rfc2898DeriveBytes(code, salt, Iterations, HashAlgorithmName.SHA256)) return d.GetBytes(32);
+            return Pbkdf2(code, salt, Iterations);
+        }
+
+        /// <summary>PBKDF2-HMAC-SHA256, first 32 bytes. Written out because .NET before 4.7.2 (Windows 8, 8.1) only offers SHA-1.</summary>
+        public static byte[] Pbkdf2(string password, byte[] salt, int rounds)
+        {
+            using (HMACSHA256 h = new HMACSHA256(Encoding.UTF8.GetBytes(password)))
+            {
+                byte[] first = new byte[salt.Length + 4]; Buffer.BlockCopy(salt, 0, first, 0, salt.Length); first[first.Length - 1] = 1;
+                byte[] u = h.ComputeHash(first), r = (byte[])u.Clone();
+                for (int i = 1; i < rounds; i++) { u = h.ComputeHash(u); for (int j = 0; j < 32; j++) r[j] ^= u[j]; }
+                return r;
+            }
         }
 
         public static byte[] Proof(byte[] key, string role, byte[] transcript)
@@ -182,11 +194,47 @@ namespace LaptopHub
 
         public static byte[] NewCertificate()
         {
-            using (RSA rsa = new RSACng(2048))
+            // Provider 24 (RSA and AES) can sign with SHA-256, which TLS 1.2 needs. The key container is temporary.
+            CspParameters csp = new CspParameters(24, null, "LaptopHub-" + Guid.NewGuid().ToString("N"));
+            using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider(2048, csp))
             {
-                CertificateRequest q = new CertificateRequest("CN=LaptopHub", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-                using (X509Certificate2 c = q.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddYears(20)))
-                    return c.Export(X509ContentType.Pfx, "x");
+                try
+                {
+                    X509Certificate2 c = new X509Certificate2(SelfSigned(rsa));
+                    try { c.PrivateKey = rsa; return c.Export(X509ContentType.Pfx, "x"); } finally { c.Reset(); }
+                }
+                finally { rsa.PersistKeyInCsp = false; }
+            }
+        }
+
+        // A minimal self-signed X.509 certificate for CN=LaptopHub, built by hand for the same reason as Pbkdf2.
+        static byte[] SelfSigned(RSACryptoServiceProvider rsa)
+        {
+            RSAParameters k = rsa.ExportParameters(false);
+            byte[] none = new byte[] { 5, 0 }, sha256Rsa = Der(0x30, Der(6, new byte[] { 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 1, 11 }), none);
+            byte[] name = Der(0x30, Der(0x31, Der(0x30, Der(6, new byte[] { 0x55, 4, 3 }), Der(12, Encoding.UTF8.GetBytes("LaptopHub")))));
+            byte[] serial = Random(16); serial[0] = (byte)((serial[0] & 0x7F) | 1);
+            byte[] key = Der(0x30, Der(0x30, Der(6, new byte[] { 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 1, 1 }), none), Der(3, new byte[] { 0 }, Der(0x30, Unsigned(k.Modulus), Unsigned(k.Exponent))));
+            byte[] body = Der(0x30, Der(0xA0, Der(2, new byte[] { 2 })), Der(2, serial), sha256Rsa, name, Der(0x30, Time(DateTime.UtcNow.AddDays(-2)), Time(DateTime.UtcNow.AddYears(20))), name, key);
+            using (SHA256 h = SHA256.Create()) return Der(0x30, body, sha256Rsa, Der(3, new byte[] { 0 }, rsa.SignHash(h.ComputeHash(body), CryptoConfig.MapNameToOID("SHA256"))));
+        }
+        static byte[] Unsigned(byte[] b) { return (b[0] & 0x80) != 0 ? Der(2, new byte[] { 0 }, b) : Der(2, b); }
+        static byte[] Time(DateTime t)
+        {
+            bool late = t.Year >= 2050; // X.509: two-digit years up to 2049, four-digit after
+            return Der(late ? 24 : 23, Encoding.ASCII.GetBytes(t.ToString(late ? "yyyyMMddHHmmss" : "yyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture) + "Z"));
+        }
+        static byte[] Der(int tag, params byte[][] parts)
+        {
+            int n = 0; foreach (byte[] p in parts) n += p.Length;
+            using (MemoryStream m = new MemoryStream())
+            {
+                m.WriteByte((byte)tag);
+                if (n < 128) m.WriteByte((byte)n);
+                else if (n < 256) { m.WriteByte(0x81); m.WriteByte((byte)n); }
+                else { m.WriteByte(0x82); m.WriteByte((byte)(n >> 8)); m.WriteByte((byte)n); }
+                foreach (byte[] p in parts) m.Write(p, 0, p.Length);
+                return m.ToArray();
             }
         }
         public static X509Certificate2 LoadCertificate(byte[] pfx) { return new X509Certificate2(pfx, "x", X509KeyStorageFlags.UserKeySet); }

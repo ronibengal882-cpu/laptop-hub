@@ -24,11 +24,11 @@ namespace LaptopHub
     {
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 
-        /// <summary>Windows 7 and 8.1 can lack .NET 4.7.2; say so instead of crashing.</summary>
+        /// <summary>Windows 7 can lack .NET 4.5 (Windows 8 and later include it); say so instead of crashing.</summary>
         static bool NewEnough()
         {
             using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full"))
-                return k != null && Convert.ToInt32(k.GetValue("Release", 0)) >= 461808;
+                return k != null && Convert.ToInt32(k.GetValue("Release", 0)) >= 378389;
         }
 
         [STAThread]
