@@ -53,8 +53,20 @@ jobs:
         with:
           name: shots-linux
           path: linux.png
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mac desktop test, with Apple's own Python
+        run: /usr/bin/python3 --version && /usr/bin/python3 tests/linux_tests.py mac mac.jpg
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-mac
+          path: mac.jpg
   screenshots:
-    needs: [windows, linux]
+    needs: [windows, linux, mac]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -75,7 +87,7 @@ jobs:
           git commit -qm "Test screenshots"
           git push -qf origin screenshots
   release:
-    needs: [windows, linux]
+    needs: [windows, linux, mac]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     permissions:
@@ -86,8 +98,10 @@ jobs:
         with:
           name: LaptopHub
       - run: |
-          sha256sum LaptopHub.exe linux/laptophub_linux.py | sed 's# linux/# #' > SHA256.txt
-          gh release upload "$TAG" LaptopHub.exe linux/laptophub_linux.py SHA256.txt --clobber
+          cp linux/laptophub_linux.py laptophub_mac.py # one program; it recognises the Mac by itself
+          cp linux/laptophub_linux.py .
+          sha256sum LaptopHub.exe laptophub_linux.py laptophub_mac.py > SHA256.txt
+          gh release upload "$TAG" LaptopHub.exe laptophub_linux.py laptophub_mac.py SHA256.txt --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
