@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -87,6 +87,12 @@ namespace LaptopHub
             p1.Address = "127.0.0.2"; p1.Remote = "127.0.0.1"; // home address does not answer, private-network address does
             try { using (FileLink l = new FileLink(main, p1)) Check("away from home: falls back to the remote address", l.List("").Count > 0 && p1.Address == "127.0.0.2"); }
             catch (Exception e) { Check("away from home: " + e.Message, false); }
+            ScreenLink far = new ScreenLink(main, p1); Size whole = Size.Empty; far.Frame += delegate(ScreenLink x, Bitmap b) { whole = b.Size; b.Dispose(); };
+            far.Big = true; far.Start(); Rectangle pc = Screen.PrimaryScreen.Bounds;
+            Check("away from home: the whole screen arrives, large", Until(delegate { return whole.Width == Math.Min(1920, pc.Width) && Math.Abs(whole.Height - (double)whole.Width * pc.Height / pc.Width) < 2; }, 8000));
+            Point was = Cursor.Position; far.Mouse(0, 16384, 16384, 0);
+            Check("away from home: the mouse works", Until(delegate { return Math.Abs(Cursor.Position.X - pc.Width / 4) < 4 && Math.Abs(Cursor.Position.Y - pc.Height / 4) < 4; }, 1500)); Cursor.Position = was;
+            far.Stop(); Check("away from home: disconnect is noticed", Until(delegate { return a1.Viewers.Length == 0; }, 5000));
             p1.Address = "127.0.0.1"; p1.Remote = "";
             Check("only private-network addresses count as remote", Net.IsRemote("100.101.1.2") && !Net.IsRemote("100.1.1.2") && !Net.IsRemote("8.8.8.8") && !Net.IsRemote("evil.example"));
 
@@ -115,6 +121,10 @@ namespace LaptopHub
             Check("laptop knows it is watched", a1.Viewers.Length == 1);
             t[0].Link.Big = true;
             Check("large picture for work", Until(delegate { lock (t[0].Holder.Gate) return t[0].Holder.Bmp.Width > 480; }, 4000));
+
+            t[1].OpenViewer();
+            Check("viewing a laptop opens on the full screen", Until(delegate { return t[1].Viewer.FormBorderStyle == FormBorderStyle.None && t[1].Viewer.Width >= Screen.FromControl(t[1].Viewer).Bounds.Width; }, 2000));
+            t[1].Viewer.Close();
 
             Point old = Cursor.Position; Rectangle sb = Screen.PrimaryScreen.Bounds;
             t[0].Link.Mouse(0, 32768, 32768, 0);
