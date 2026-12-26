@@ -78,33 +78,38 @@ jobs:
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [23, 26, 34] # Android 6, 8 and 14
     steps:
       - uses: actions/checkout@v4
       - name: Build the phone app
         run: bash android/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: LaptopHub-Android
+          name: LaptopHub-Android-${{ matrix.api }}
           path: android/LaptopHub.apk
       - name: Start an Android phone (emulator)
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           export PATH="$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools"
-          (yes || true) | sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64" > /dev/null
-          echo no | avdmanager create avd -n phone -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          (yes || true) | sdkmanager "emulator" "platform-tools" "system-images;android-${{ matrix.api }};google_apis;x86_64" > /dev/null
+          echo no | avdmanager create avd -n phone -k "system-images;android-${{ matrix.api }};google_apis;x86_64" -d pixel_6
           nohup emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
           timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
           adb shell input keyevent 82
       - name: Connect to the phone as the main computer does
-        run: PATH="$PATH:$ANDROID_HOME/platform-tools" python3 tests/android_test.py android/LaptopHub.apk android.jpg
+        run: PATH="$PATH:$ANDROID_HOME/platform-tools" python3 tests/android_test.py android/LaptopHub.apk android${{ matrix.api }}.jpg
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shots-android
-          path: "*-android.jpg"
+          name: shots-android-${{ matrix.api }}
+          if-no-files-found: ignore
+          path: "*-android*.jpg"
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15-intel # the newer Macs often have a very long queue
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
