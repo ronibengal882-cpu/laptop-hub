@@ -15,6 +15,10 @@ namespace LaptopHub
     static class Tests
     {
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+        static string At(Point p) { IntPtr h = WindowFromPoint(p); System.Text.StringBuilder a = new System.Text.StringBuilder(200), c = new System.Text.StringBuilder(200); GetWindowText(h, a, 200); GetClassName(h, c, 200); return p + " " + c + " \"" + a + "\""; }
         static int failed;
         static void Check(string n, bool ok) { Console.WriteLine((ok ? "PASS " : "FAIL ") + n); if (!ok) failed++; }
         static bool Throws(Action a) { try { a(); return false; } catch (Exception) { return true; } }
@@ -167,11 +171,11 @@ namespace LaptopHub
         /// <summary>A real drag with the mouse, through the connection: from a window on the laptop into the box.</summary>
         static void DragFiles(string root, Settings main, SavedPeer p, ScreenLink link, Tile tile, byte[] data, string file)
         {
-            Rectangle s = Screen.PrimaryScreen.Bounds, from = new Rectangle(40, 40, 260, 90); Form source = null;
+            Rectangle s = Screen.PrimaryScreen.Bounds, from = new Rectangle(40, 40, 260, 90); Form source = null; string note = "";
             Thread th = new Thread(delegate()
             {
                 source = new Form(); source.FormBorderStyle = FormBorderStyle.None; source.StartPosition = FormStartPosition.Manual; source.Bounds = from; source.TopMost = true; source.BackColor = Color.Gold;
-                source.MouseDown += delegate { source.DoDragDrop(new DataObject(DataFormats.FileDrop, new string[] { file }), DragDropEffects.Copy); };
+                source.MouseDown += delegate { note += " press;"; note += " drag ended " + source.DoDragDrop(new DataObject(DataFormats.FileDrop, new string[] { file }), DragDropEffects.Copy) + ";"; };
                 Application.Run(source);
             });
             th.SetApartmentState(ApartmentState.STA); th.IsBackground = true; th.Start(); Until(delegate { return source != null && source.Visible; }, 5000);
@@ -181,9 +185,9 @@ namespace LaptopHub
             {
                 link.Mouse(act, (ushort)((a.X + (z.X - a.X) * k) * 65535 / (s.Width - 1)), (ushort)((a.Y + (z.Y - a.Y) * k) * 65535 / (s.Height - 1)), 0); Until(delegate { return false; }, 60);
             };
-            go(0, 0); go(1, 0); for (int i = 1; i <= 20; i++) go(0, i / 20.0);
+            go(0, 0); note += " under the mouse " + At(a) + ";"; go(1, 0); for (int i = 1; i <= 20; i++) go(0, i / 20.0);
             Until(delegate { return false; }, 1200); lock (tile.Holder.Gate) tile.Holder.Bmp.Save(Path.Combine(root, "drag.png"), ImageFormat.Png);
-            go(2, 1);
+            note += " at the box " + At(z) + " cursor " + Cursor.Position + ";"; go(2, 1); Until(delegate { return got != null; }, 5000); Console.WriteLine("drag:" + note);
             Check("a file dragged on the laptop's screen is offered to the main computer", Until(delegate { return got != null; }, 5000) && got.Count == 1 && got[0].Path == file && got[0].Size == data.Length);
             if (got != null) using (FileLink l = new FileLink(main, p)) Check("the dragged file arrives identical", Crypto.Same(data, File.ReadAllBytes(l.Download(got[0].Path, got[0].Name, Path.Combine(root, "dragged"), null, null))));
             string desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
