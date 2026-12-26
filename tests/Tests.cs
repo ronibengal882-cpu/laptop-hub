@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -124,7 +125,20 @@ namespace LaptopHub
 
             t[1].OpenViewer();
             Check("viewing a laptop opens on the full screen", Until(delegate { return t[1].Viewer.FormBorderStyle == FormBorderStyle.None && t[1].Viewer.Width >= Screen.FromControl(t[1].Viewer).Bounds.Width; }, 2000));
+            Check("the laptop desktop fills all of it, nothing beside it", t[1].Viewer.PictureFillsWindow);
             t[1].Viewer.Close();
+
+            // only on the throw-away test server: open a real program through the connection, like a user would
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
+            {
+                int had = Process.GetProcessesByName("notepad").Length; ScreenLink far2 = t[0].Link;
+                far2.Key(0x5B, true, true); far2.Key(0x52, true, false); far2.Key(0x52, false, false); far2.Key(0x5B, false, true); Until(delegate { return false; }, 2000);
+                foreach (char k in "NOTEPAD") { far2.Key(k, true, false); far2.Key(k, false, false); }
+                far2.Key(0x0D, true, false); far2.Key(0x0D, false, false);
+                Check("a program on the laptop opens from the main computer", Until(delegate { return Process.GetProcessesByName("notepad").Length > had; }, 10000));
+                Until(delegate { return false; }, 2500);
+                lock (t[0].Holder.Gate) t[0].Holder.Bmp.Save(Path.Combine(root, "desktop.png"), ImageFormat.Png);
+            }
 
             Point old = Cursor.Position; Rectangle sb = Screen.PrimaryScreen.Bounds;
             t[0].Link.Mouse(0, 32768, 32768, 0);
