@@ -52,9 +52,9 @@ namespace LaptopHub
                 Check("Linux: download identical", Crypto.Same(data, File.ReadAllBytes(l.Download(r, "x.bin", Path.Combine(root, "dl"), null, null))));
             }
             using (FileLink l = new FileLink(main, p)) Check("Linux: cancel", Throws(delegate { l.Upload(src, null, delegate { return true; }); }));
-            ScreenLink s = new ScreenLink(main, p); int frames = 0; s.Frame += delegate(ScreenLink x, Bitmap b) { b.Dispose(); frames++; };
+            ScreenLink s = new ScreenLink(main, p); int frames = 0; List<FileItem> got = null; s.Big = true; s.FilesDropped += delegate(ScreenLink x, List<FileItem> d) { got = d; }; s.Frame += delegate(ScreenLink x, Bitmap b) { b.Dispose(); frames++; };
             s.Start(); Check("Linux: picture arrives", Until(delegate { return frames > 0; }, 6000));
-            s.Mouse(1, 100, 200, 0); s.Key(0x25, true, true); Until(delegate { return false; }, 700); s.Stop();
+            s.Mouse(1, 100, 200, 0); s.Mouse(0, 9000, 9000, 0); Check("Linux: files dropped on the box are offered", Until(delegate { return got != null; }, 4000) && got.Count == 1 && got[0].Size == data.Length); s.Key(0x25, true, true); Until(delegate { return false; }, 700); s.Stop();
         }
 
         static void Run(string root, bool shots)
@@ -141,6 +141,7 @@ namespace LaptopHub
                 Check("a program on the laptop opens from the main computer", Until(delegate { return Process.GetProcessesByName("notepad").Length > had; }, 10000));
                 Until(delegate { return false; }, 2500);
                 lock (t[0].Holder.Gate) t[0].Holder.Bmp.Save(Path.Combine(root, "desktop.png"), ImageFormat.Png);
+                DragFiles(root, main, p1, far2, t[0], data, src);
             }
 
             Point old = Cursor.Position; Rectangle sb = Screen.PrimaryScreen.Bounds;
@@ -161,6 +162,33 @@ namespace LaptopHub
             Check("revoked computer refused", Throws(delegate { new FileLink(main, p1); }));
             Check("other laptop still connected", t[1].Link.State == LinkState.On);
             mf.Dispose(); a1.Dispose(); a2.Dispose();
+        }
+
+        /// <summary>A real drag with the mouse, through the connection: from a window on the laptop into the box.</summary>
+        static void DragFiles(string root, Settings main, SavedPeer p, ScreenLink link, Tile tile, byte[] data, string file)
+        {
+            Rectangle s = Screen.PrimaryScreen.Bounds, from = new Rectangle(40, 40, 260, 90); Form source = null;
+            Thread th = new Thread(delegate()
+            {
+                source = new Form(); source.FormBorderStyle = FormBorderStyle.None; source.StartPosition = FormStartPosition.Manual; source.Bounds = from; source.TopMost = true; source.BackColor = Color.Gold;
+                source.MouseDown += delegate { source.DoDragDrop(new DataObject(DataFormats.FileDrop, new string[] { file }), DragDropEffects.Copy); };
+                Application.Run(source);
+            });
+            th.SetApartmentState(ApartmentState.STA); th.IsBackground = true; th.Start(); Until(delegate { return source != null && source.Visible; }, 5000);
+            List<FileItem> got = null; link.FilesDropped += delegate(ScreenLink x, List<FileItem> f) { got = f; };
+            Rectangle box = DropBox.Area(); Point a = new Point(170, 85), z = new Point(box.X + box.Width / 2, box.Y + box.Height / 2);
+            Action<int, double> go = delegate(int act, double k)
+            {
+                link.Mouse(act, (ushort)((a.X + (z.X - a.X) * k) * 65535 / (s.Width - 1)), (ushort)((a.Y + (z.Y - a.Y) * k) * 65535 / (s.Height - 1)), 0); Until(delegate { return false; }, 60);
+            };
+            go(0, 0); go(1, 0); for (int i = 1; i <= 20; i++) go(0, i / 20.0);
+            Until(delegate { return false; }, 1200); lock (tile.Holder.Gate) tile.Holder.Bmp.Save(Path.Combine(root, "drag.png"), ImageFormat.Png);
+            go(2, 1);
+            Check("a file dragged on the laptop's screen is offered to the main computer", Until(delegate { return got != null; }, 5000) && got.Count == 1 && got[0].Path == file && got[0].Size == data.Length);
+            if (got != null) using (FileLink l = new FileLink(main, p)) Check("the dragged file arrives identical", Crypto.Same(data, File.ReadAllBytes(l.Download(got[0].Path, got[0].Name, Path.Combine(root, "dragged"), null, null))));
+            string desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            using (FileLink l = new FileLink(main, p)) { string r = l.Upload(file, null, null, true); Check("a file dropped on the laptop's window lands on its desktop", Path.GetDirectoryName(r) == desk && Crypto.Same(data, File.ReadAllBytes(r))); File.Delete(r); }
+            source.BeginInvoke((Action)delegate { source.Close(); });
         }
 
         static void Shot(Form f, string file)

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "linux"))
 import laptophub_linux as hub
@@ -29,7 +30,7 @@ class Pretend:
         "wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==")
 
     def __init__(self):
-        self.log = []
+        self.log, self.offered, self.folder = [], False, ""
 
     def grab(self, w, q):
         return self.JPG
@@ -43,11 +44,20 @@ class Pretend:
     def release(self, b):
         self.log.append(("release", b))
 
+    def offer_box(self, take):
+        if not self.offered:
+            self.offered = True
+            take([os.path.join(self.folder, f) for f in os.listdir(self.folder)][:1])
+
+    def release_box(self):
+        self.log.append(("box closed",))
+
 
 def interop(exe):
     root = tempfile.mkdtemp()
     d = Pretend()
-    a = hub.Agent(hub.Settings(os.path.join(root, "agent")), d, os.path.join(root, "in"))
+    d.folder = os.path.join(root, "in")
+    a = hub.Agent(hub.Settings(os.path.join(root, "agent")), d, d.folder)
     a.start("127.0.0.1", 0, 47914)
     r = subprocess.run([exe, os.path.join(root, "win"), "interop", str(a.port), a.code, os.path.join(root, "in")], timeout=90)
     check("Windows client works with the Linux agent", r.returncode == 0)
@@ -115,8 +125,46 @@ def desktop(png):
         good &= not is_down(vk)
     check("keys go down and up", good)
     check("unsafe names cleaned", hub.safe_name("..\\..\\a/b.txt") == "b.txt" and hub.safe_name("..") == "קובץ_" and hub.safe_name("a:b") == "a_b")
+    # a real drag with the mouse, from another window into the box
+    path = os.path.join(tempfile.mkdtemp(), "קובץ לדוגמה.txt")
+    with open(path, "w") as f:
+        f.write("x")
+    src = Gtk.Window(type=Gtk.WindowType.POPUP)
+    eb = Gtk.EventBox()
+    eb.add(Gtk.Label(label="file"))
+    src.add(eb)
+    src.set_size_request(120, 60)
+    src.move(20, 20)
+    eb.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
+    eb.drag_source_add_uri_targets()
+    eb.connect("drag-data-get", lambda _w, _c, data, _i, _t: data.set_uris(["file://" + urllib.parse.quote(path)]))
+    src.show_all()
+    spin(0.5)
+    took = []
+    bx, by, bw, bh = d.box_area()
+    w0, h0 = root.get_width(), root.get_height()
+
+    def go(action, k):
+        x, y = 80 + (bx + bw / 2 - 80) * k, 50 + (by + bh / 2 - 50) * k
+        d.mouse(action, round(x * 65535 / (w0 - 1)), round(y * 65535 / (h0 - 1)), 0)
+        spin(0.06)
+    go(0, 0)
+    go(1, 0)
+    for i in range(1, 21):
+        go(0, i / 20)
+        if i == 4:
+            d.offer_box(took.append)
+    spin(0.5)
+    Gdk.pixbuf_get_from_window(root, 0, 0, w0, h0).savev(png, "png", [], [])
+    go(2, 1)
+    d.release_box()
+    spin(1.5)
+    check("a file dragged on the Linux desktop reaches the box", took == [[path]])
+    check("the box disappears afterwards", not d.box.get_visible())
+    src.destroy()
+    spin(0.3)
     p = Gdk.pixbuf_get_from_window(root, 0, 0, root.get_width(), root.get_height())
-    p.savev(png, "png", [], [])
+    p.savev(png.replace(".png", "-window.png"), "png", [], [])
     a.stop()
 
 
