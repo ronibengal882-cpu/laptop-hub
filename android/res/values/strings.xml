@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app">מרכז הלפטופים</string>
+    <string name="touch">מרכז הלפטופים: שליטה מהמחשב</string>
+    <string name="touch_why">מאפשר למחשב שחיברתם לשלוט בטלפון עם העכבר והמקלדת. פועל רק כשהשיתוף דלוק והמחשב חובר עם הקוד. בלי זה המחשב רק רואה את המסך.</string>
+</resources>
