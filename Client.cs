@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -88,6 +88,7 @@ namespace LaptopHub
         public bool Unavailable;
         public event Action<ScreenLink> StateChanged;
         public event Action<ScreenLink, Bitmap> Frame; // the handler owns the bitmap
+        public event Action<ScreenLink, List<FileItem>> FilesDropped; // files dragged on the laptop's screen into the box
 
         public ScreenLink(Settings s, SavedPeer p) { settings = s; Peer = p; }
 
@@ -120,13 +121,15 @@ namespace LaptopHub
                     Set(LinkState.Connecting, "");
                     c = Client.Open(settings, Peer, "screen");
                     lock (gate) { if (!Current(g)) { c.Dispose(); return; } channel = c; }
-                    askFresh = true; wait = 2000;
+                    askFresh = true; wait = 2000; bool told = false;
                     Set(LinkState.On, "");
                     while (Current(g))
                     {
                         DateTime began = DateTime.UtcNow; bool b = big, fr = askFresh; askFresh = false;
+                        if (b && !told) { c.Send(Msg.DropReady, new byte[0]); told = true; }
                         c.Send(Msg.FrameRequest, delegate(BinaryWriter w) { w.Write(b ? 1920 : 480); w.Write(b ? 78 : 60); w.Write(fr); });
                         byte[] d; Msg m = c.Read(out d);
+                        while (m == Msg.Dropped) { Action<ScreenLink, List<FileItem>> got = FilesDropped; if (got != null) got(this, FileItem.Read(Channel.Reader(d))); m = c.Read(out d); }
                         if (m == Msg.Frame)
                         {
                             Bitmap bmp;
@@ -172,18 +175,15 @@ namespace LaptopHub
         public List<FileItem> List(string path)
         {
             ch.Send(Msg.List, delegate(BinaryWriter w) { w.Write(path); });
-            BinaryReader r = ch.Expect(Msg.ListResult);
-            List<FileItem> l = new List<FileItem>(); int n = r.ReadInt32();
-            for (int i = 0; i < n; i++) { FileItem f = new FileItem(); f.Name = r.ReadString(); f.Path = r.ReadString(); f.IsFolder = r.ReadBoolean(); f.Size = r.ReadInt64(); l.Add(f); }
-            return l;
+            return FileItem.Read(ch.Expect(Msg.ListResult));
         }
 
-        public string Upload(string file, Action<long, long> progress, Func<bool> cancelled)
+        public string Upload(string file, Action<long, long> progress, Func<bool> cancelled, bool toDesktop = false)
         {
             using (FileStream f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
                 long size = f.Length;
-                ch.Send(Msg.Put, delegate(BinaryWriter w) { w.Write(Path.GetFileName(file)); w.Write(size); });
+                ch.Send(Msg.Put, delegate(BinaryWriter w) { w.Write(Path.GetFileName(file)); w.Write(size); w.Write(toDesktop); });
                 ch.Expect(Msg.Ok);
                 Files.Send(ch, f, size, delegate(long d) { if (progress != null) progress(d, size); }, cancelled);
                 return ch.Expect(Msg.Ok).ReadString();

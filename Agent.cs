@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -207,6 +207,8 @@ namespace LaptopHub
         readonly HashSet<int> buttonsDown = new HashSet<int>();
         volatile int maxWidth = 480, quality = 60;
         volatile bool fresh, closed;
+        readonly List<string[]> drops = new List<string[]>();
+        bool dropReady; int pressX, pressY;
 
         public ScreenServer(Channel c) { ch = c; }
 
@@ -227,16 +229,27 @@ namespace LaptopHub
                         if (r.ReadBoolean()) fresh = true;
                         wanted.Set();
                     }
-                    else if (m == Msg.Mouse) Input.Mouse(r.ReadInt32(), r.ReadUInt16(), r.ReadUInt16(), r.ReadInt32(), buttonsDown);
+                    else if (m == Msg.Mouse)
+                    {
+                        int act = r.ReadInt32(); ushort x = r.ReadUInt16(), y = r.ReadUInt16();
+                        Input.Mouse(act, x, y, r.ReadInt32(), buttonsDown);
+                        if (!dropReady) continue;
+                        if (act == 1) { pressX = x; pressY = y; }
+                        else if (act == 2) DropBox.Release();
+                        else if (act == 0 && buttonsDown.Contains(1) && Math.Abs(x - pressX) + Math.Abs(y - pressY) > 1500) DropBox.Offer(Took);
+                    }
+                    else if (m == Msg.DropReady) dropReady = true; // the viewer knows how to fetch dropped files
                     else if (m == Msg.Key) Input.Key(r.ReadUInt16(), r.ReadBoolean(), r.ReadBoolean(), keysDown);
                 }
             }
             finally
             {
-                closed = true; wanted.Set();
+                closed = true; wanted.Set(); if (dropReady) DropBox.Release();
                 Input.ReleaseAll(keysDown, buttonsDown); // never leave a key stuck after a dropped connection
             }
         }
+
+        void Took(string[] paths) { lock (drops) drops.Add(paths); }
 
         void SendLoop()
         {
@@ -247,6 +260,8 @@ namespace LaptopHub
                 {
                     wanted.WaitOne();
                     if (closed) return;
+                    string[][] d; lock (drops) { d = drops.ToArray(); drops.Clear(); }
+                    foreach (string[] p in d) ch.Send(Msg.Dropped, delegate(BinaryWriter w) { FileItem.Write(w, FileItem.Of(p)); });
                     byte[] j;
                     try { j = Grab(maxWidth, quality); }
                     catch (Exception) { ch.Send(Msg.FrameUnavailable, new byte[0]); last = null; continue; }
@@ -291,6 +306,51 @@ namespace LaptopHub
                 return m.ToArray();
             }
         }
+    }
+
+    /// <summary>A box that appears on the laptop while something is dragged from the main computer. Files dropped on it go there.</summary>
+    class DropBox : Form
+    {
+        static readonly object start = new object(); static DropBox box;
+        readonly System.Windows.Forms.Timer hide = new System.Windows.Forms.Timer(); Action<string[]> to;
+
+        DropBox()
+        {
+            FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; ShowInTaskbar = false; AllowDrop = true; BackColor = Color.FromArgb(0, 92, 184); Padding = new Padding(3);
+            Label l = new Label(); l.Dock = DockStyle.Fill; l.Text = "שחרר כאן קבצים כדי להעביר למחשב שממנו מתחברים"; l.ForeColor = Color.White; l.Font = new Font("Segoe UI", 13, FontStyle.Bold); l.TextAlign = ContentAlignment.MiddleCenter; l.RightToLeft = RightToLeft.Yes; Controls.Add(l);
+            hide.Interval = 700; hide.Tick += delegate { hide.Stop(); to = null; Hide(); };
+            DragEnter += delegate(object o, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
+            DragDrop += delegate(object o, DragEventArgs e) { string[] f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null && to != null) to(f); };
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams { get { CreateParams p = base.CreateParams; p.ExStyle |= 0x08000088; return p; } } // no activation, tool window, topmost
+        protected override void OnFormClosing(FormClosingEventArgs e) { if (e.CloseReason == CloseReason.UserClosing) e.Cancel = true; base.OnFormClosing(e); }
+
+        public static Rectangle Area()
+        {
+            Rectangle w = Screen.PrimaryScreen.WorkingArea; int width = Math.Min(w.Width / 2, 760), height = Math.Max(70, w.Height / 9);
+            return new Rectangle(w.X + (w.Width - width) / 2, w.Bottom - height - 12, width, height);
+        }
+
+        static DropBox Ready()
+        {
+            lock (start)
+            {
+                if (box != null) return box;
+                using (ManualResetEvent up = new ManualResetEvent(false))
+                {
+                    Thread t = new Thread(delegate() { DropBox b = new DropBox(); IntPtr h = b.Handle; box = b; up.Set(); Application.Run(); });
+                    t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start(); up.WaitOne(5000);
+                }
+                return box;
+            }
+        }
+        public static void Offer(Action<string[]> to)
+        {
+            DropBox b = Ready(); if (b == null) return;
+            b.BeginInvoke((Action)delegate { b.hide.Stop(); b.to = to; if (!b.Visible) { b.Bounds = Area(); b.Show(); } });
+        }
+        public static void Release() { DropBox b = box; if (b != null) b.BeginInvoke((Action)delegate { if (b.Visible) { b.hide.Stop(); b.hide.Start(); } }); }
     }
 
     public static class Input
@@ -369,7 +429,11 @@ namespace LaptopHub
                 BinaryReader r = Channel.Reader(b);
                 if (m == Msg.List) List(r.ReadString());
                 else if (m == Msg.Get) Get(r.ReadString());
-                else if (m == Msg.Put) { string n = r.ReadString(); Files.Receive(ch, receive, n, r.ReadInt64(), null, null); }
+                else if (m == Msg.Put) {
+                    string n = r.ReadString(); long size = r.ReadInt64();
+                    bool desk = r.BaseStream.Position < r.BaseStream.Length && r.ReadBoolean(); // older main computers do not send this
+                    Files.Receive(ch, desk ? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) : receive, n, size, null, null);
+                }
                 else throw new HubException("בקשה לא מוכרת.");
             }
         }
@@ -404,11 +468,7 @@ namespace LaptopHub
             }
             catch (Exception e) { Fail(e); return; }
             if (items.Count > 20000) items.RemoveRange(20000, items.Count - 20000);
-            ch.Send(Msg.ListResult, delegate(BinaryWriter w)
-            {
-                w.Write(items.Count);
-                foreach (FileItem i in items) { w.Write(i.Name); w.Write(i.Path); w.Write(i.IsFolder); w.Write(i.Size); }
-            });
+            ch.Send(Msg.ListResult, delegate(BinaryWriter w) { FileItem.Write(w, items); });
         }
 
         static void Add(List<FileItem> l, string name, string path)
@@ -426,7 +486,32 @@ namespace LaptopHub
         }
     }
 
-    public class FileItem { public string Name, Path; public bool IsFolder; public long Size; }
+    public class FileItem
+    {
+        public string Name, Path; public bool IsFolder; public long Size;
+
+        public static List<FileItem> Of(string[] paths)
+        {
+            List<FileItem> l = new List<FileItem>();
+            foreach (string p in paths)
+            {
+                FileItem i = new FileItem(); i.Path = p; i.Name = System.IO.Path.GetFileName(p); i.IsFolder = Directory.Exists(p);
+                try { if (!i.IsFolder) i.Size = new FileInfo(p).Length; } catch (IOException) { continue; }
+                l.Add(i); if (l.Count == 1000) break;
+            }
+            return l;
+        }
+        public static void Write(BinaryWriter w, List<FileItem> l)
+        {
+            w.Write(l.Count); foreach (FileItem i in l) { w.Write(i.Name); w.Write(i.Path); w.Write(i.IsFolder); w.Write(i.Size); }
+        }
+        public static List<FileItem> Read(BinaryReader r)
+        {
+            List<FileItem> l = new List<FileItem>(); int n = r.ReadInt32();
+            for (int i = 0; i < n; i++) { FileItem f = new FileItem(); f.Name = r.ReadString(); f.Path = r.ReadString(); f.IsFolder = r.ReadBoolean(); f.Size = r.ReadInt64(); l.Add(f); }
+            return l;
+        }
+    }
 
     public static class Files
     {

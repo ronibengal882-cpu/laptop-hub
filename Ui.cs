@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("מרכז הלפטופים")]
 [assembly: AssemblyProduct("מרכז הלפטופים")]
-[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.4.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 
 namespace LaptopHub
@@ -353,7 +353,7 @@ namespace LaptopHub
     {
         public readonly ScreenLink Link; public readonly FrameHolder Holder = new FrameHolder(); public ViewerForm Viewer;
         readonly ScreenView view; readonly Label title; readonly Button toggle;
-        readonly Settings settings;
+        readonly Settings settings; public Settings Settings { get { return settings; } }
         int pending;
         public event Action<Tile> RemoveAsked; public event Action<Tile> FilesAsked; public event Action Changed; public event Action<Tile, string[]> Dropped;
 
@@ -441,6 +441,12 @@ namespace LaptopHub
                 Ui.Btn("קבצים", false, delegate { t.AskFiles(); }),
                 Ui.Btn("סגור", false, delegate { Close(); }), Hint());
             Controls.Add(view); Controls.Add(bar);
+            // files both ways: dropped here they go to the laptop's desktop; dropped on the laptop's box they come to this desktop
+            view.AllowDrop = true;
+            view.DragEnter += delegate(object o, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
+            view.DragDrop += delegate(object o, DragEventArgs e) { string[] f = (string[])e.Data.GetData(DataFormats.FileDrop); BeginInvoke((Action)delegate { Transfer.Send(this, t.Settings, new List<SavedPeer> { l.Peer }, f, true); }); };
+            Action<ScreenLink, List<FileItem>> dropped = delegate(ScreenLink x, List<FileItem> f) { Ui.Post(this, delegate { Transfer.Fetch(this, t.Settings, l.Peer, f); }); };
+            l.FilesDropped += dropped; FormClosed += delegate { l.FilesDropped -= dropped; };
             peek.Interval = 100; peek.Tick += delegate { Peek(); };
             Shown += delegate { view.Focus(); }; Activated += delegate { view.Focus(); };
         }
@@ -646,9 +652,9 @@ namespace LaptopHub
 
     public static class Transfer
     {
-        public static void Send(IWin32Window owner, Settings s, List<SavedPeer> to, string[] files)
+        public static void Send(IWin32Window owner, Settings s, List<SavedPeer> to, string[] files, bool toDesktop = false)
         {
-            List<string> bad = new List<string>(); int sent = 0;
+            List<string> bad = new List<string>(); int sent = 0; string at = "";
             bool ok = TransferForm.Run(owner, "שולח קבצים", delegate(TransferForm t)
             {
                 foreach (SavedPeer p in to)
@@ -660,7 +666,7 @@ namespace LaptopHub
                             {
                                 if (Directory.Exists(f)) { bad.Add(Path.GetFileName(f) + ": אי אפשר לשלוח תיקייה. כווץ אותה קודם ל-ZIP."); continue; }
                                 string label = Path.GetFileName(f) + "  ←  " + p.Name;
-                                l.Upload(f, delegate(long d, long n) { t.Report(label, d, n); }, t.Cancelled); sent++;
+                                at = l.Upload(f, delegate(long d, long n) { t.Report(label, d, n); }, t.Cancelled, toDesktop); sent++;
                             }
                     }
                     catch (OperationCanceledException) { throw; }
@@ -668,8 +674,23 @@ namespace LaptopHub
                 }
             });
             if (!ok) return;
-            string m = sent == 0 ? "שום קובץ לא נשלח." : "נשלחו " + sent + " קבצים. בלפטופ הם בתיקייה: הורדות ← קבצים שהתקבלו.";
+            string m = sent == 0 ? "שום קובץ לא נשלח." : "נשלחו " + sent + " קבצים. " + (toDesktop && !at.Contains("קבצים שהתקבלו") ? "הם על שולחן העבודה של הלפטופ." : "בלפטופ הם בתיקייה: הורדות ← קבצים שהתקבלו.");
             if (bad.Count > 0) Ui.Error(owner, m + "\n\nלא הצליח:\n" + string.Join("\n", bad)); else Ui.Info(owner, m);
+        }
+
+        /// <summary>Files dragged on the laptop's screen come to this computer's desktop.</summary>
+        public static void Fetch(IWin32Window owner, Settings s, SavedPeer from, List<FileItem> items)
+        {
+            List<FileItem> l = items.FindAll(delegate(FileItem f) { return !f.IsFolder; });
+            string folders = l.Count == items.Count ? "" : "\nתיקיות לא עוברות. כווץ אותן קודם ל-ZIP.";
+            if (l.Count == 0) { Ui.Info(owner, "שום קובץ לא הועבר." + folders); return; }
+            string desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            bool ok = TransferForm.Run(owner, "מעביר מ-" + from.Name, delegate(TransferForm t)
+            {
+                using (FileLink k = new FileLink(s, from))
+                    foreach (FileItem f in l) { string n = f.Name; k.Download(f.Path, n, desk, delegate(long d, long z) { t.Report(n, d, z); }, t.Cancelled); }
+            });
+            if (ok) Ui.Info(owner, "הועברו " + l.Count + " קבצים. הם על שולחן העבודה של המחשב הזה." + folders);
         }
     }
 

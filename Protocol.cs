@@ -18,7 +18,7 @@ namespace LaptopHub
     public enum Msg : byte
     {
         Hello = 1, Challenge, Proof, Accept, Reject,
-        Frame = 20, FrameRequest, FrameSame, FrameUnavailable, Mouse, Key,
+        Frame = 20, FrameRequest, FrameSame, FrameUnavailable, Mouse, Key, DropReady, Dropped,
         List = 40, ListResult, Get, Put, Ok, Data, End, Error
     }
 
