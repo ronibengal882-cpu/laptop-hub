@@ -111,7 +111,9 @@ def main(apk, picture):
         time.sleep(0.03)
     mouse(2, 0.5, 0.25)
     time.sleep(3)
-    check("a finger drag from the computer scrolls the phone", frame("settings-" + picture)[1] != before)
+    moved = frame("settings-" + picture)[1] != before
+    if int(adb("shell", "getprop ro.build.version.sdk").strip()) >= 24:  # Android 6 lets an app show the screen but not touch it
+        check("a finger drag from the computer scrolls the phone", moved)
 
     fs, _ = connect("files", False, token)
     data = os.urandom(700000)
