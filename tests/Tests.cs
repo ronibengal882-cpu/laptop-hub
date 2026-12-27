@@ -111,6 +111,8 @@ namespace LaptopHub
                 string r = l.Upload(src, null, null);
                 Check("upload identical", Crypto.Same(data, File.ReadAllBytes(r)) && Path.GetDirectoryName(r) == in1);
                 Check("second upload does not overwrite", l.Upload(src, null, null) != r);
+                string noted = null; Action<string> hear = delegate(string x) { noted = x; }; a1.Noted += hear; l.Note("שלום"); a1.Noted -= hear;
+                Check("a message arrives", noted != null && noted.EndsWith(": שלום"));
                 Check("empty file", new FileInfo(l.Upload(empty, null, null)).Length == 0);
                 Check("folder listing", l.List(in1).Count == 3 && l.List("").Count > 0);
                 Check("missing folder gives an error", Throws(delegate { l.List(Path.Combine(root, "nope")); }));
@@ -227,6 +229,8 @@ namespace LaptopHub
                 Found a = new Found(); a.Id = "x"; a.Name = "LAPTOP-SALON"; a.Address = "192.168.1.23"; f.Fill(new List<Found> { a }); Shot(f, Path.Combine(root, "add.png"));
             }
             using (FilesForm f = new FilesForm(main, main.Laptops[1])) { f.StartPosition = FormStartPosition.Manual; f.Location = new Point(-9000, -9000); f.Show(); Until(delegate { return false; }, 1500); Shot(f, Path.Combine(root, "files.png")); }
+            using (MusicForm f = new MusicForm()) Shot(f, Path.Combine(root, "music.png"));
+            using (NoteForm f = new NoteForm(main, main.Laptops[0])) Shot(f, Path.Combine(root, "note.png"));
             ViewerForm v = new ViewerForm(t[0]); v.SetOverlay(""); Shot(v, Path.Combine(root, "viewer.png")); v.Close();
             t[1].Link.Start(); Until(delegate { return t[1].Link.State == LinkState.On; }, 5000);
         }

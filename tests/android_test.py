@@ -136,6 +136,10 @@ def main(apk, picture):
             break
         back += d
     check("the same file comes back whole", size == len(data) and back == data)
+    fs.send(hub.NOTE, hub.Writer().text("hello-watch").done())
+    fs.expect(hub.OK)
+    time.sleep(1)
+    check("a message from the computer becomes a notification", "tag=note" in adb("shell", "dumpsys notification --noredact"))
 
 
 main(sys.argv[1], sys.argv[2])
