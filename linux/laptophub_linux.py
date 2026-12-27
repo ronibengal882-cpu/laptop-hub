@@ -730,25 +730,36 @@ class MacDesktop:
                                 ("CGEventSetIntegerValueField", None, [P, U, ctypes.c_int64]), ("CGEventPost", None, [U, P]), ("CFRelease", None, [P]),
                                 ("CGPreflightScreenCaptureAccess", B, []), ("CGRequestScreenCaptureAccess", B, []),
                                 ("CGPreflightPostEventAccess", B, []), ("CGRequestPostEventAccess", B, [])):
-            f = getattr(self.g, name)
-            f.restype, f.argtypes = res, args
+            f = getattr(self.g, name, None)  # older versions of macOS lack some of these
+            if f:
+                f.restype, f.argtypes = res, args
+        self.wheel2 = getattr(self.g, "CGEventCreateScrollWheelEvent2", None)
+        self.wheel1 = self.g.CGEventCreateScrollWheelEvent
+        self.wheel1.restype, self.wheel1.argtypes = P, [P, U, U, I]
+        self.g.AXIsProcessTrusted.restype = B
         self.lock, self.held, self.flags, self.last, self.clicks = threading.Lock(), None, 0, (0, 0, 0, 0), 1
+
+    def may_see(self):
+        f = getattr(self.g, "CGPreflightScreenCaptureAccess", None)
+        return f() if f else True  # before macOS 10.15 there was no such permission
 
     def missing(self):
         """Names of the permissions the person still has to give in System Settings."""
         m = []
-        if not self.g.CGPreflightScreenCaptureAccess():
+        if not self.may_see():
             m.append("הקלטת מסך")
-        if not self.g.CGPreflightPostEventAccess():
+        if not (getattr(self.g, "CGPreflightPostEventAccess", None) or self.g.AXIsProcessTrusted)():
             m.append("נגישות")
         return m
 
     def ask(self):
-        self.g.CGRequestScreenCaptureAccess()
-        self.g.CGRequestPostEventAccess()
+        for name in ("CGRequestScreenCaptureAccess", "CGRequestPostEventAccess"):
+            f = getattr(self.g, name, None)
+            if f:
+                f()
 
     def grab(self, width, quality):
-        if not self.g.CGPreflightScreenCaptureAccess():
+        if not self.may_see():
             raise RuntimeError("no permission")  # the Mac would give a picture without any windows
         with tempfile.TemporaryDirectory() as folder:
             f = os.path.join(folder, "s.jpg")
@@ -778,7 +789,8 @@ class MacDesktop:
             p = Point(b.at.x + x * (b.w - 1) / 65535, b.at.y + y * (b.h - 1) / 65535)
             if action == 7:
                 if wheel:
-                    self._post(self.g.CGEventCreateScrollWheelEvent2(None, 1, 1, round(wheel / 40), 0, 0))
+                    n = round(wheel / 40)
+                    self._post(self.wheel2(None, 1, 1, n, 0, 0) if self.wheel2 else self.wheel1(None, 1, 1, n))
                 return
             if action in (1, 3, 5):
                 t, lx, ly, a = self.last
