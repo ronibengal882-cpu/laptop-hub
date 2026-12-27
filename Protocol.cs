@@ -19,7 +19,7 @@ namespace LaptopHub
     {
         Hello = 1, Challenge, Proof, Accept, Reject,
         Frame = 20, FrameRequest, FrameSame, FrameUnavailable, Mouse, Key, DropReady, Dropped,
-        List = 40, ListResult, Get, Put, Ok, Data, End, Error
+        List = 40, ListResult, Get, Put, Ok, Data, End, Error, Note
     }
 
     /// <summary>Length-prefixed messages over an encrypted stream.</summary>

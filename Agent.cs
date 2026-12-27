@@ -30,6 +30,7 @@ namespace LaptopHub
         string code; DateTime codeUntil; int wrong;
 
         public event Action Changed;
+        public event Action<string> Noted; // a short message typed on the main computer
         public int Port;
 
         public Agent(Settings s, string receiveTo)
@@ -97,7 +98,7 @@ namespace LaptopHub
             Channel ch = null; bool waiting = true;
             try
             {
-                string purpose, id, name;
+                string purpose, id, name = "";
                 // A peer that stalls during login is cut off, so it cannot hold a login slot forever.
                 using (System.Threading.Timer cut = new System.Threading.Timer(delegate { try { t.Close(); } catch { } }, null, 25000, Timeout.Infinite))
                 {
@@ -112,7 +113,7 @@ namespace LaptopHub
                 lock (settings.Gate) if (!settings.Controllers.Exists(delegate(SavedPeer p) { return p.Id == id; })) return;
                 Raise();
                 if (purpose == "screen") new ScreenServer(ch).Run();
-                else if (purpose == "files") new FileServer(ch, receiveFolder).Run();
+                else if (purpose == "files") new FileServer(ch, receiveFolder, delegate(string x) { Action<string> h = Noted; if (h != null) h(name + ": " + x); }).Run();
             }
             catch (Exception) { /* a dropped connection ends this client only */ }
             finally
@@ -417,8 +418,8 @@ namespace LaptopHub
 
     class FileServer
     {
-        readonly Channel ch; readonly string receive;
-        public FileServer(Channel c, string folder) { ch = c; receive = folder; }
+        readonly Channel ch; readonly string receive; readonly Action<string> note;
+        public FileServer(Channel c, string folder, Action<string> noted) { ch = c; receive = folder; note = noted; }
 
         public void Run()
         {
@@ -434,6 +435,7 @@ namespace LaptopHub
                     bool desk = r.BaseStream.Position < r.BaseStream.Length && r.ReadBoolean(); // older main computers do not send this
                     Files.Receive(ch, desk ? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) : receive, n, size, null, null);
                 }
+                else if (m == Msg.Note) { string t = r.ReadString(); note(t.Length > 1000 ? t.Substring(0, 1000) : t); ch.Send(Msg.Ok, new byte[0]); }
                 else throw new HubException("בקשה לא מוכרת.");
             }
         }

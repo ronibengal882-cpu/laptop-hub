@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("מרכז הלפטופים")]
 [assembly: AssemblyProduct("מרכז הלפטופים")]
-[assembly: AssemblyVersion("0.4.0.0")]
+[assembly: AssemblyVersion("0.6.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 
 namespace LaptopHub
@@ -225,6 +225,7 @@ namespace LaptopHub
             menu.Items.Add("יציאה והפסקת השיתוף", null, delegate { exit = true; Close(); });
             tray.ContextMenuStrip = menu;
             agent.Changed += delegate { Ui.Post(this, Refill); };
+            agent.Noted += delegate(string t) { Ui.Post(this, delegate { tray.ShowBalloonTip(15000, "הודעה מהמחשב", t, ToolTipIcon.Info); }); };
             timer = new System.Windows.Forms.Timer(); timer.Interval = 1000; timer.Tick += delegate { Refill(); }; timer.Start();
             Refill();
             if (listen)
@@ -402,7 +403,7 @@ namespace LaptopHub
             if (Link.State == LinkState.Off) o = "לא מחובר\nלחץ כאן כדי להתחבר";
             else if (Link.State == LinkState.Connecting) o = "מתחבר...";
             else if (Link.State == LinkState.Failed) o = Link.Error;
-            else if (Link.Unavailable) o = "הלפטופ נעול או מבקש אישור מנהל.\nפתח אותו בלפטופ עצמו.";
+            else if (Link.Unavailable) o = "המכשיר נעול או מבקש אישור מנהל.\nפתח אותו במכשיר עצמו.";
             view.Overlay = o; view.Invalidate();
             title.Text = (Link.State == LinkState.On ? "🟢  " : "⚪  ") + Link.Peer.Name;
             toggle.Text = Link.State == LinkState.Off ? "חבר" : "נתק";
@@ -492,13 +493,14 @@ namespace LaptopHub
         public MainForm(Settings s)
         {
             settings = s; Ui.Setup(this, "מרכז הלפטופים", 1240, 760); MinimumSize = new Size(Ui.S(640), Ui.S(480));
-            Button plus = Ui.Btn("+  הוסף לפטופ", true, delegate { AddLaptop(); }); plus.Font = Ui.F(13, true);
+            Button plus = Ui.Btn("+  הוסף מחשב או טלפון", true, delegate { AddLaptop(); }); plus.Font = Ui.F(13, true);
             FlowLayoutPanel bar = Ui.Bar(DockStyle.Top, plus,
                 Ui.Btn("חבר את כולם", false, delegate { foreach (Tile t in Tiles()) t.Link.Start(); }),
                 Ui.Btn("נתק את כולם", false, delegate { foreach (Tile t in Tiles()) t.Link.Stop(); }),
-                Ui.Btn("שלח קובץ לכולם", false, delegate { SendToAll(); }));
+                Ui.Btn("שלח קובץ לכולם", false, delegate { SendToAll(); }),
+                Ui.Btn("מוזיקה ואוזניות", false, delegate { new MusicForm().Show(); }));
             flow = new FlowLayoutPanel(); flow.Dock = DockStyle.Fill; flow.AutoScroll = true; flow.Padding = new Padding(Ui.S(10));
-            empty = Ui.Lbl("עדיין אין לפטופים\n\n1. פתח את התוכנה הזאת גם בלפטופ, ובחר \"זה לפטופ שאני רוצה לחבר\"\n2. לחץ כאן למעלה על \"+ הוסף לפטופ\"", 14, false, Ui.Grey); empty.Dock = DockStyle.Fill;
+            empty = Ui.Lbl("עדיין אין מכשירים\n\n1. בלפטופ: פתח את התוכנה הזאת ובחר \"זה לפטופ שאני רוצה לחבר\"\nבטלפון או בטאבלט: פתח את האפליקציה והתחל שיתוף\n2. לחץ כאן למעלה על \"+ הוסף מחשב או טלפון\"", 14, false, Ui.Grey); empty.Dock = DockStyle.Fill;
             status = Ui.Lbl("", 10, false, Ui.Grey); status.Dock = DockStyle.Bottom; status.Height = Ui.S(30); status.BackColor = Color.White;
             Controls.Add(flow); Controls.Add(empty); Controls.Add(bar); Controls.Add(status);
             foreach (SavedPeer p in s.Laptops.ToArray()) AddTile(p);
@@ -560,17 +562,17 @@ namespace LaptopHub
 
         public AddForm(Settings s)
         {
-            settings = s; Ui.Setup(this, "הוספת לפטופ", 600, 560); StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
+            settings = s; Ui.Setup(this, "הוספת מחשב או טלפון", 600, 560); StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
             list = new ListView(); list.Dock = DockStyle.Fill; list.View = View.Details; list.FullRowSelect = true; list.MultiSelect = false; list.HideSelection = false; list.RightToLeftLayout = true; list.Font = Ui.F(13, false);
             list.Columns.Add("לפטופ", Ui.S(230)); list.Columns.Add("כתובת", Ui.S(160)); list.Columns.Add("מצב", Ui.S(150));
             state = Ui.Row("", 11, false, Ui.Grey, 34);
             code = new TextBox(); code.Font = Ui.F(20, true); code.Width = Ui.S(190); code.MaxLength = 11; code.TextAlign = HorizontalAlignment.Center; code.RightToLeft = RightToLeft.No;
             manual = new TextBox(); manual.Width = Ui.S(170); manual.RightToLeft = RightToLeft.No; manual.Margin = new Padding(Ui.S(4), Ui.S(8), Ui.S(4), Ui.S(4));
             connect = Ui.Btn("חבר", true, delegate { Pair(); }); connect.Font = Ui.F(14, true); AcceptButton = connect;
-            Label l1 = Ui.Lbl("קוד מהלפטופ:", 13, true, Ui.Dark); l1.AutoSize = true; l1.Margin = new Padding(Ui.S(4), Ui.S(12), Ui.S(4), 0);
-            Label l2 = Ui.Lbl("לא מופיע? הקלד את הכתובת שכתובה בלפטופ:", 10, false, Ui.Grey); l2.AutoSize = true; l2.Margin = new Padding(Ui.S(4), Ui.S(12), Ui.S(4), 0);
+            Label l1 = Ui.Lbl("קוד מהמכשיר:", 13, true, Ui.Dark); l1.AutoSize = true; l1.Margin = new Padding(Ui.S(4), Ui.S(12), Ui.S(4), 0);
+            Label l2 = Ui.Lbl("לא מופיע? הקלד את הכתובת שכתובה במכשיר:", 10, false, Ui.Grey); l2.AutoSize = true; l2.Margin = new Padding(Ui.S(4), Ui.S(12), Ui.S(4), 0);
             Controls.Add(list); Controls.Add(state);
-            Controls.Add(Ui.Row("בחר לפטופ מהרשימה והקלד את הקוד שמופיע בו", 13, true, Ui.Dark, 45));
+            Controls.Add(Ui.Row("בחר מכשיר מהרשימה והקלד את הקוד שמופיע בו", 13, true, Ui.Dark, 45));
             Controls.Add(Ui.Bar(DockStyle.Bottom, l1, code, connect));
             Controls.Add(Ui.Bar(DockStyle.Bottom, l2, manual, Ui.Btn("חפש שוב", false, delegate { Search_(); })));
             Shown += delegate { Search_(); };
@@ -694,6 +696,61 @@ namespace LaptopHub
         }
     }
 
+    /// <summary>A short message to one device.</summary>
+    public class NoteForm : Form
+    {
+        public NoteForm(Settings s, SavedPeer p)
+        {
+            Ui.Setup(this, "הודעה אל " + p.Name, 520, 280); StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
+            TextBox text = new TextBox(); text.Multiline = true; text.MaxLength = 1000; text.Dock = DockStyle.Fill; text.Font = Ui.F(14, false);
+            Label state = Ui.Row("ההודעה תופיע במכשיר. שעון שמחובר לטלפון מציג אותה גם הוא.", 10, false, Ui.Grey, 40);
+            Button send = null;
+            send = Ui.Btn("שלח", true, delegate
+            {
+                string t = text.Text.Trim(); if (t == "") { state.Text = "כתוב קודם הודעה."; return; }
+                send.Enabled = false; state.Text = "שולח...";
+                Ui.Work(this, delegate { using (FileLink l = new FileLink(s, p)) l.Note(t); }, delegate(Exception e) { send.Enabled = true; state.Text = e == null ? "ההודעה נשלחה." : Ui.Explain(e); if (e == null) text.Text = ""; });
+            });
+            Controls.Add(text); Controls.Add(state); Controls.Add(Ui.Bar(DockStyle.Bottom, send));
+            Shown += delegate { text.Focus(); };
+        }
+    }
+
+    /// <summary>Headphones and speakers connected to this computer, and a way to the music.</summary>
+    public class MusicForm : Form
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct Caps { public ushort Maker, Product; public uint Driver; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; public uint Formats; public ushort Channels, Reserved; public uint Support; }
+        [DllImport("winmm.dll")] static extern uint waveOutGetNumDevs();
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern uint waveOutGetDevCapsW(UIntPtr id, out Caps c, uint size);
+
+        public static List<string> Devices()
+        {
+            List<string> l = new List<string>();
+            for (uint i = 0; i < waveOutGetNumDevs(); i++) { Caps c; if (waveOutGetDevCapsW((UIntPtr)i, out c, (uint)Marshal.SizeOf(typeof(Caps))) == 0) l.Add(c.Name); }
+            return l;
+        }
+
+        public MusicForm()
+        {
+            Ui.Setup(this, "מוזיקה ואוזניות", 900, 560); BackColor = Color.FromArgb(14, 18, 28);
+            Label list = Ui.Lbl("", 18, true, Color.White); list.Dock = DockStyle.Fill;
+            System.Windows.Forms.Timer clock = new System.Windows.Forms.Timer(); clock.Interval = 2000;
+            EventHandler show = delegate { List<string> d = Devices(); list.Text = d.Count == 0 ? "אין אוזניות או רמקולים מחוברים" : "🎧  " + string.Join("\n🎧  ", d); };
+            clock.Tick += show; clock.Start(); show(null, null); FormClosed += delegate { clock.Dispose(); };
+            Controls.Add(list);
+            Controls.Add(Ui.Row("האוזניות והרמקולים שמחוברים למחשב הזה", 13, false, Color.Silver, 60));
+            Controls.Add(Ui.Bar(DockStyle.Bottom, Ui.Btn("פתח Spotify", true, delegate { Spotify(); }), Ui.Btn("חבר אוזניות Bluetooth", false, delegate { Bluetooth(); })));
+        }
+        void Open(string what) { try { System.Diagnostics.Process.Start(what); } catch (Exception e) { Ui.Error(this, "לא הצלחתי לפתוח: " + e.Message); } }
+        void Spotify() { bool app; using (RegistryKey k = Registry.ClassesRoot.OpenSubKey("spotify")) app = k != null; Open(app ? "spotify:" : "https://open.spotify.com"); }
+        void Bluetooth()
+        {
+            bool modern; using (RegistryKey k = Registry.ClassesRoot.OpenSubKey("ms-settings")) modern = k != null; // Windows 10 and 11
+            if (modern) Open("ms-settings:bluetooth"); else try { System.Diagnostics.Process.Start("control.exe", "/name Microsoft.DevicesAndPrinters"); } catch (Exception e) { Ui.Error(this, e.Message); }
+        }
+    }
+
     public class FilesForm : Form
     {
         readonly Settings settings; readonly SavedPeer peer; readonly ListView list; readonly Label where; readonly Stack<string> back = new Stack<string>(); string path = ""; bool busy;
@@ -710,7 +767,8 @@ namespace LaptopHub
                 Ui.Btn("→ חזרה", false, delegate { if (back.Count > 0 && !busy) Go(back.Pop(), false); }),
                 Ui.Btn("הורד למחשב הזה", true, delegate { Download(); }),
                 Ui.Btn("שלח קובץ ללפטופ", false, delegate { Upload(); }),
-                Ui.Btn("העבר ללפטופ אחר", false, delegate { ToOther(); })));
+                Ui.Btn("העבר ללפטופ אחר", false, delegate { ToOther(); }),
+                Ui.Btn("שלח הודעה", false, delegate { using (NoteForm f = new NoteForm(settings, peer)) f.ShowDialog(this); })));
             DragEnter += delegate(object o, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
             DragDrop += delegate(object o, DragEventArgs e) { string[] f = (string[])e.Data.GetData(DataFormats.FileDrop); BeginInvoke((Action)delegate { Send(f); }); };
             Shown += delegate { Go("", false); };

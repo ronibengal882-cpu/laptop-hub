@@ -178,6 +178,13 @@ namespace LaptopHub
             return FileItem.Read(ch.Expect(Msg.ListResult));
         }
 
+        /// <summary>Shows a short message on the device. A phone passes it on to a paired watch like any other notification.</summary>
+        public void Note(string text)
+        {
+            ch.Send(Msg.Note, delegate(BinaryWriter w) { w.Write(text); });
+            try { ch.Expect(Msg.Ok); } catch (EndOfStreamException) { throw new HubException("התוכנה במכשיר הזה ישנה ולא מקבלת הודעות. התקן בו את הגרסה החדשה."); }
+        }
+
         public string Upload(string file, Action<long, long> progress, Func<bool> cancelled, bool toDesktop = false)
         {
             using (FileStream f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
