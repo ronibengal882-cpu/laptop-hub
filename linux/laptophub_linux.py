@@ -32,7 +32,7 @@ PORT, DISCOVERY_PORT = 47801, 47802
 ASK, REPLY = b"LAPTOPHUB1?", "LAPTOPHUB1!"
 HELLO, CHALLENGE, PROOF, ACCEPT, REJECT = 1, 2, 3, 4, 5
 FRAME, FRAME_REQUEST, FRAME_SAME, FRAME_UNAVAILABLE, MOUSE, KEY, DROP_READY, DROPPED = 20, 21, 22, 23, 24, 25, 26, 27
-LIST, LIST_RESULT, GET, PUT, OK, DATA, END, ERROR = 40, 41, 42, 43, 44, 45, 46, 47
+LIST, LIST_RESULT, GET, PUT, OK, DATA, END, ERROR, NOTE = 40, 41, 42, 43, 44, 45, 46, 47, 48
 ITERATIONS, CHUNK = 200000, 256 * 1024
 
 
@@ -403,8 +403,23 @@ class Agent:
                 name, size = r.text(), r.i64()
                 desk = r.at < len(r.d) and r.boolean()  # older main computers do not send this
                 self._put(ch, name, size, user_dir("DESKTOP", "Desktop") if desk else self.receive_to)
+            elif kind == NOTE:
+                self._note(ch, r.text()[:1000])
             else:
                 raise ValueError("unknown request")
+
+    @staticmethod
+    def _note(ch, text):
+        """A short message from the main computer, shown as a notification."""
+        if sys.platform == "darwin":  # the text is passed as an argument, never as part of the script
+            command = ["osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "LaptopHub"', "-e", "end run", text]
+        else:
+            command = ["notify-send", "--", "LaptopHub", text.replace("&", "&amp;").replace("<", "&lt;")]
+        try:
+            subprocess.run(command, check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return ch.send(ERROR, Writer().text("המחשב הזה לא הצליח להציג את ההודעה.").done())
+        ch.send(OK)
 
     @staticmethod
     def _error(ch, e):
