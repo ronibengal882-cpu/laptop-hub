@@ -77,18 +77,22 @@ jobs:
         run: docker run --rm -v "$PWD:/w" -w /w "$IMAGE" sh -c "$INSTALL && xvfb-run -a -s '-screen 0 1280x800x24' python3 tests/linux_tests.py desktop /tmp/x.png"
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        api: [23, 26, 34] # Android 6, 8 and 14
+        include:
+          - { api: 23, device: pixel_6, name: "23" } # Android 6
+          - { api: 26, device: pixel_6, name: "26" } # Android 8
+          - { api: 34, device: pixel_6, name: "34" } # Android 14
+          - { api: 30, device: "Nexus 10", name: tablet } # Android 11 on a tablet
     steps:
       - uses: actions/checkout@v4
       - name: Build the phone app
         run: bash android/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: LaptopHub-Android-${{ matrix.api }}
+          name: LaptopHub-Android-${{ matrix.name }}
           path: android/LaptopHub.apk
       - name: Start an Android phone (emulator)
         run: |
@@ -96,20 +100,30 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           export PATH="$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools"
           (yes || true) | sdkmanager "emulator" "platform-tools" "system-images;android-${{ matrix.api }};google_apis;x86_64" > /dev/null
-          echo no | avdmanager create avd -n phone -k "system-images;android-${{ matrix.api }};google_apis;x86_64" -d pixel_6
+          # the two tools can look for phones in different folders, so both get the same one
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n phone -k "system-images;android-${{ matrix.api }};google_apis;x86_64" -d "${{ matrix.device }}"
+          emulator -list-avds | grep -x phone # stop here if the emulator cannot find the phone
           nohup emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
-          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          pid=$!
+          for i in $(seq 200); do
+            [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+            kill -0 $pid 2>/dev/null || { echo "the emulator stopped"; cat emulator.log; exit 1; }
+            [ $i = 200 ] && { echo "the phone did not start in time"; adb devices; tail -50 emulator.log; exit 1; }
+            sleep 2
+          done
           adb shell input keyevent 82
       - name: Connect to the phone as the main computer does
-        run: PATH="$PATH:$ANDROID_HOME/platform-tools" python3 tests/android_test.py android/LaptopHub.apk android${{ matrix.api }}.jpg
+        run: PATH="$PATH:$ANDROID_HOME/platform-tools" python3 tests/android_test.py android/LaptopHub.apk android${{ matrix.name }}.jpg
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shots-android-${{ matrix.api }}
+          name: shots-android-${{ matrix.name }}
           if-no-files-found: ignore
           path: "*-android*.jpg"
   mac:
-    runs-on: macos-15-intel # the newer Macs often have a very long queue
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -120,6 +134,16 @@ jobs:
         with:
           name: shots-mac
           path: mac.jpg
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the iPhone app (unsigned, so it cannot be installed yet)
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen
+          xcodebuild -project LaptopHub.xcodeproj -target LaptopHub -sdk iphoneos -configuration Release CODE_SIGNING_ALLOWED=NO build
   screenshots:
     needs: [windows, linux, android, mac]
     if: always() && github.event_name == 'push'
@@ -142,7 +166,7 @@ jobs:
           git commit -qm "Test screenshots"
           git push -qf origin screenshots
   release:
-    needs: [windows, linux, distros, mac]
+    needs: [windows, linux, distros, android, mac]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     permissions:
@@ -152,11 +176,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: LaptopHub
+      - uses: actions/download-artifact@v4
+        with:
+          name: LaptopHub-Android-34
       - run: |
           cp linux/laptophub_linux.py laptophub_mac.py # one program; it recognises the Mac by itself
           cp linux/laptophub_linux.py .
-          sha256sum LaptopHub.exe laptophub_linux.py laptophub_mac.py > SHA256.txt
-          gh release upload "$TAG" LaptopHub.exe laptophub_linux.py laptophub_mac.py SHA256.txt --clobber
+          sha256sum LaptopHub.exe LaptopHub.apk laptophub_linux.py laptophub_mac.py > SHA256.txt
+          gh release upload "$TAG" LaptopHub.exe LaptopHub.apk laptophub_linux.py laptophub_mac.py SHA256.txt --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
