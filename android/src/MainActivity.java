@@ -22,7 +22,7 @@ import java.util.List;
 public final class MainActivity extends Activity {
     private final Handler clock = new Handler(Looper.getMainLooper());
     private TextView title, code, note, who;
-    private Button share, fresh, drop, control;
+    private Button share, fresh, drop, control, pick;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -41,6 +41,11 @@ public final class MainActivity extends Activity {
             if (ShareService.current == null) ask(); else startService(new Intent(this, ShareService.class).setAction("stop"));
         });
         control = button(l, "לאפשר שליטה מהמחשב", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        pick = button(l, "", v -> {
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 3);
+            } catch (android.content.ActivityNotFoundException e) { ShareService.problem = "במכשיר הזה אין בחירת קבצים."; }
+        });
         fresh = button(l, "קוד חדש", v -> { Hub h = hub(); if (h != null) h.newCode(); refresh(); });
         drop = button(l, "נתק עכשיו ובטל גישה", v -> new AlertDialog.Builder(this).setMessage("לנתק את כל המחשבים ולבטל להם את הגישה?").setNegativeButton("לא", null)
                 .setPositiveButton("כן", (d, w) -> { Hub h = hub(); if (h != null) new Thread(h::forgetAll).start(); }).show());
@@ -81,11 +86,21 @@ public final class MainActivity extends Activity {
         startActivityForResult(Build.VERSION.SDK_INT >= 34 ? m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay()) : m.createScreenCaptureIntent(), 2);
     }
     @Override protected void onActivityResult(int r, int result, Intent data) {
+        if (r == 3 && result == RESULT_OK && data != null) {
+            android.content.ClipData c = data.getClipData();
+            if (c == null) keep(data.getData()); else for (int i = 0; i < c.getItemCount(); i++) keep(c.getItemAt(i).getUri());
+            return;
+        }
         if (r != 2 || result != RESULT_OK || data == null) return;
         Intent i = new Intent(this, ShareService.class).putExtra("code", result).putExtra("data", data);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
     }
 
+    private void keep(android.net.Uri u) {
+        if (u == null || Files.picked.contains(u)) return;
+        try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (SecurityException e) { /* open until the app closes */ }
+        Files.picked.add(u);
+    }
     @Override protected void onResume() { super.onResume(); tick(); }
     @Override protected void onPause() { clock.removeCallbacksAndMessages(null); super.onPause(); }
     private void tick() { refresh(); clock.postDelayed(this::tick, 1000); }
@@ -101,6 +116,8 @@ public final class MainActivity extends Activity {
         List<String> v = h == null ? null : h.viewers();
         who.setText(v == null || v.isEmpty() ? "" : "● צופה עכשיו: " + android.text.TextUtils.join(", ", v));
         share.setText(on ? "הפסק שיתוף" : "התחל שיתוף");
+        pick.setText("בחר קבצים להעתקה למחשב" + (Files.picked.isEmpty() ? "" : " (" + Files.picked.size() + ")"));
+        pick.setVisibility(h == null ? View.GONE : View.VISIBLE);
         fresh.setVisibility(h == null ? View.GONE : View.VISIBLE);
         drop.setVisibility(h == null ? View.GONE : View.VISIBLE);
         control.setVisibility(Touch.current == null && Build.VERSION.SDK_INT >= 24 ? View.VISIBLE : View.GONE);

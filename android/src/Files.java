@@ -19,6 +19,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Up to Android 9 received files are plain files in Download/LaptopHub; later versions go through MediaStore.
  *  Pictures and videos can be fetched; files that are sent land in Downloads. Android keeps other apps' files closed. */
@@ -26,6 +28,8 @@ final class Files {
     private final Context app;
     private final ContentResolver cr;
     private final Hub.Channel ch;
+    /** Files the person chose on the phone for the computer to copy. */
+    static final List<Uri> picked = new CopyOnWriteArrayList<>();
     private static final boolean OLD = Build.VERSION.SDK_INT < 29;
     private static File folder() { return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "LaptopHub"); }
     Files(Context c, Hub.Channel ch) { app = c; cr = c.getContentResolver(); this.ch = ch; }
@@ -59,8 +63,19 @@ final class Files {
 
     private void list(String path) throws IOException {
         if (path.isEmpty()) {
-            ch.send(Hub.LIST_RESULT, new Hub.Out().i32(3).text("תמונות").text("images").bool(true).i64(0).text("סרטונים").text("video").bool(true).i64(0)
+            ch.send(Hub.LIST_RESULT, new Hub.Out().i32(4).text("קבצים שנבחרו בטלפון").text("picked").bool(true).i64(0).text("תמונות").text("images").bool(true).i64(0).text("סרטונים").text("video").bool(true).i64(0)
                     .text("קבצים שהתקבלו").text("received").bool(true).i64(0).done());
+            return;
+        }
+        if (path.equals("picked")) {
+            Hub.Out o = new Hub.Out();
+            int n = 0;
+            for (Uri u : picked) try (Cursor c = cr.query(u, new String[] {"_display_name", "_size"}, null, null, null)) {
+                if (c == null || !c.moveToFirst() || c.isNull(0)) continue;
+                o.text(c.getString(0)).text("picked:" + u).bool(false).i64(c.getLong(1));
+                n++;
+            } catch (RuntimeException e) { /* the file is gone */ }
+            ch.send(Hub.LIST_RESULT, new Hub.Out().i32(n).raw(o.done()).done());
             return;
         }
         if (OLD && path.equals("received")) {
@@ -95,7 +110,9 @@ final class Files {
         }
         AssetFileDescriptor f;
         try {
-            if (!path.startsWith("content://media/external/")) throw new IOException("not a media file");
+            boolean chosen = path.startsWith("picked:");
+            if (chosen) path = path.substring(7);
+            if (chosen ? !picked.contains(Uri.parse(path)) : !path.startsWith("content://media/external/")) throw new IOException("not a shared file");
             f = cr.openAssetFileDescriptor(Uri.parse(path), "r");
             if (f == null || f.getLength() < 0) throw new IOException("no size");
         } catch (IOException | SecurityException e) { error("אי אפשר לפתוח את הקובץ."); return; }
