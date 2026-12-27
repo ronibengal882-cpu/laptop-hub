@@ -47,7 +47,7 @@ import javax.security.auth.x500.X500Principal;
 final class Hub {
     static final int PORT = 47801, DISCOVERY = 47802;
     static final int HELLO = 1, CHALLENGE = 2, PROOF = 3, ACCEPT = 4, REJECT = 5, FRAME = 20, FRAME_REQUEST = 21, FRAME_SAME = 22, FRAME_UNAVAILABLE = 23, MOUSE = 24, KEY = 25,
-            LIST = 40, LIST_RESULT = 41, GET = 42, PUT = 43, OK = 44, DATA = 45, END = 46, ERROR = 47;
+            LIST = 40, LIST_RESULT = 41, GET = 42, PUT = 43, OK = 44, DATA = 45, END = 46, ERROR = 47, NOTE = 48;
 
     interface Device {
         byte[] grab(int width, int quality) throws Exception;
