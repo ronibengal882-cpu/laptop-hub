@@ -61,6 +61,7 @@ struct Out {
     func raw(_ v: Data) -> Out { Out(d: d + v) }
     func bool(_ v: Bool) -> Out { raw(Data([v ? 1 : 0])) }
     func i32(_ v: Int) -> Out { raw(withUnsafeBytes(of: Int32(v).littleEndian) { Data($0) }) }
+    func i64(_ v: Int) -> Out { raw(withUnsafeBytes(of: Int64(v).littleEndian) { Data($0) }) }
     func text(_ s: String) -> Out {
         let b = Data(s.utf8)
         var n = b.count, size = Data()
@@ -81,6 +82,7 @@ struct In {
     }
     mutating func bool() throws -> Bool { try raw(1)[0] != 0 }
     mutating func i32() throws -> Int { Int(Int32(bitPattern: try raw(4).reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) })) }
+    mutating func i64() throws -> Int { Int(Int64(bitPattern: try raw(8).reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) })) }
     mutating func text() throws -> String {
         var n = 0, shift = 0
         while true {
@@ -98,6 +100,7 @@ struct In {
 /// One connection, read and written from its own thread.
 final class Channel {
     let c: NWConnection
+    var limit = 4096 // enough for everything except files
     init(_ c: NWConnection) { self.c = c }
 
     private func exact(_ n: Int) throws -> Data {
@@ -112,8 +115,14 @@ final class Channel {
     func read() throws -> (Int, In) {
         var h = In(try exact(5))
         let n = try h.i32(), kind = Int(try h.raw(1)[0])
-        guard n >= 0, n <= 4096 else { throw Broken.message } // nothing large is ever sent to this device
+        guard n >= 0, n <= limit else { throw Broken.message }
         return (kind, In(try exact(n)))
+    }
+    func part() throws -> (Int, Data) {
+        var h = In(try exact(5))
+        let n = try h.i32(), kind = Int(try h.raw(1)[0])
+        guard n >= 0, n <= limit else { throw Broken.message }
+        return (kind, try exact(n))
     }
     func expect(_ kind: Int) throws -> In {
         let (k, r) = try read()
@@ -130,7 +139,7 @@ final class Channel {
 }
 
 final class Server {
-    private enum Kind { static let hello = 1, challenge = 2, proof = 3, accept = 4, reject = 5, frame = 20, frameRequest = 21, frameSame = 22, unavailable = 23, list = 40, get = 42, put = 43, error = 47, note = 48 }
+    private enum Kind { static let hello = 1, challenge = 2, proof = 3, accept = 4, reject = 5, frame = 20, frameRequest = 21, frameSame = 22, unavailable = 23, list = 40, listResult = 41, get = 42, put = 43, ok = 44, data = 45, end = 46, error = 47, note = 48 }
     private let screen: Screen, id: String, listener: NWListener
     private let queue = DispatchQueue(label: "network"), lock = NSLock()
     private var live: [ObjectIdentifier: (Channel, String)] = [:]
@@ -203,7 +212,7 @@ final class Server {
                     live[key] = (ch, name)
                     lock.unlock()
                     try show(ch, computer)
-                } else if purpose == "files" { try noFiles(ch) }
+                } else if purpose == "files" { try files(ch, computer) }
             } catch { /* a dropped connection ends this viewer only */ }
         }
     }
@@ -257,11 +266,65 @@ final class Server {
         }
     }
 
-    private func noFiles(_ ch: Channel) throws {
+    private func files(_ ch: Channel, _ computer: String) throws {
+        ch.limit = 1024 * 1024
         while true {
-            let (kind, _) = try ch.read()
-            guard [Kind.list, Kind.get, Kind.put, Kind.note].contains(kind) else { return }
-            try ch.send(Kind.error, Out().text("ב-iPhone וב-iPad רואים את המסך בלבד, בלי קבצים והודעות.").d)
+            var (kind, r) = try ch.read()
+            guard Store.controllers[computer] != nil else { return }
+            switch kind {
+            case Kind.list:
+                let l = Box.files("shared")
+                var o = Out().i32(l.count)
+                for u in l { o = o.text(u.lastPathComponent).text(u.lastPathComponent).bool(false).i64(Box.size(u)) }
+                try ch.send(Kind.listResult, o.d)
+            case Kind.get: try give(ch, Box.safe(try r.text()))
+            case Kind.put:
+                let name = Box.safe(try r.text())
+                try take(ch, name, try r.i64())
+            case Kind.note: try ch.send(Kind.error, Out().text("ב-iPhone וב-iPad אין קבלת הודעות.").d)
+            default: return
+            }
         }
+    }
+    private func give(_ ch: Channel, _ name: String) throws {
+        guard let u = Box.files("shared").first(where: { $0.lastPathComponent == name }), let f = try? FileHandle(forReadingFrom: u) else {
+            try ch.send(Kind.error, Out().text("הקובץ לא נמצא.").d)
+            return
+        }
+        defer { f.closeFile() }
+        var left = Box.size(u)
+        try ch.send(Kind.ok, Out().i64(left).d)
+        while left > 0 {
+            let d = autoreleasepool { f.readData(ofLength: min(256 * 1024, left)) }
+            guard !d.isEmpty else { throw Broken.closed }
+            try ch.send(Kind.data, d)
+            left -= d.count
+        }
+        try ch.send(Kind.end)
+    }
+    private func take(_ ch: Channel, _ name: String, _ size: Int) throws {
+        let m = FileManager.default, part = Box.folder("incoming").appendingPathComponent(UUID().uuidString)
+        let free = (try? m.attributesOfFileSystem(forPath: part.deletingLastPathComponent().path))?[.systemFreeSize] as? NSNumber
+        guard size >= 0, let room = free?.intValue, room - 50 * 1024 * 1024 > size, m.createFile(atPath: part.path, contents: nil), let f = try? FileHandle(forWritingTo: part) else {
+            try ch.send(Kind.error, Out().text("אין מספיק מקום פנוי במכשיר.").d)
+            return
+        }
+        defer { try? m.removeItem(at: part) }
+        do {
+            defer { f.closeFile() }
+            try ch.send(Kind.ok)
+            var done = 0
+            while true {
+                let (kind, d) = try ch.part()
+                if kind == Kind.end { break }
+                done += d.count
+                guard kind == Kind.data, done <= size else { throw Broken.message }
+                f.write(d)
+            }
+            guard done == size else { throw Broken.message }
+        }
+        let final = Box.free(Box.folder("received"), name)
+        try m.moveItem(at: part, to: final)
+        try ch.send(Kind.ok, Out().text(final.lastPathComponent).d)
     }
 }
