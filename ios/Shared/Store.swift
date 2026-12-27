@@ -39,6 +39,35 @@ enum Store {
     }
 }
 
+/// Files pass through folders that the app and its extension both see.
+/// "shared": chosen by the person, the computer may copy them. "received": sent by the computer, the app moves them to its folder in Files.
+enum Box {
+    static func folder(_ name: String) -> URL {
+        let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.laptophub.app") ?? FileManager.default.temporaryDirectory
+        let u = base.appendingPathComponent(name, isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+    static func files(_ name: String) -> [URL] {
+        let l = try? FileManager.default.contentsOfDirectory(at: folder(name), includingPropertiesForKeys: [.fileSizeKey], options: .skipsHiddenFiles)
+        return (l ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+    static func size(_ u: URL) -> Int { (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0 }
+    /// Only the bare name is used, so a peer cannot choose another folder.
+    static func safe(_ name: String) -> String {
+        let last = name.replacingOccurrences(of: "\\", with: "/").components(separatedBy: "/").last ?? ""
+        let n = String(last.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && $0 != ":" }.map { Character($0) })
+        if n.isEmpty || n.hasPrefix(".") { return "file_" + n }
+        return n.count > 80 ? String(n.prefix(50) + n.suffix(30)) : n
+    }
+    /// A free name in the folder; nothing is ever overwritten.
+    static func free(_ dir: URL, _ name: String) -> URL {
+        var u = dir.appendingPathComponent(name), i = 2
+        while FileManager.default.fileExists(atPath: u.path) { u = dir.appendingPathComponent("(\(i)) " + name); i += 1 }
+        return u
+    }
+}
+
 func addresses() -> [String] {
     var list: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&list) == 0 else { return [] }
