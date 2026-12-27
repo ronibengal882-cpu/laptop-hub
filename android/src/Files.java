@@ -1,5 +1,8 @@
 package laptophub.app;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -20,11 +23,12 @@ import java.io.OutputStream;
 /** Up to Android 9 received files are plain files in Download/LaptopHub; later versions go through MediaStore.
  *  Pictures and videos can be fetched; files that are sent land in Downloads. Android keeps other apps' files closed. */
 final class Files {
+    private final Context app;
     private final ContentResolver cr;
     private final Hub.Channel ch;
     private static final boolean OLD = Build.VERSION.SDK_INT < 29;
     private static File folder() { return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "LaptopHub"); }
-    Files(Context c, Hub.Channel ch) { cr = c.getContentResolver(); this.ch = ch; }
+    Files(Context c, Hub.Channel ch) { app = c; cr = c.getContentResolver(); this.ch = ch; }
 
     void run() throws IOException {
         while (true) {
@@ -33,8 +37,23 @@ final class Files {
             if (m.kind == Hub.LIST) list(r.text());
             else if (m.kind == Hub.GET) get(r.text());
             else if (m.kind == Hub.PUT) put(r.text(), r.i64());
+            else if (m.kind == Hub.NOTE) note(r.text());
             else throw new IOException("unknown request");
         }
+    }
+    /** A message from the computer becomes a normal notification, so Android also shows it on a paired watch. */
+    private void note(String text) throws IOException {
+        NotificationManager n = app.getSystemService(NotificationManager.class);
+        if (Build.VERSION.SDK_INT >= 24 && !n.areNotificationsEnabled()) { error("בטלפון לא אושרו התראות למרכז הלפטופים."); return; }
+        if (text.length() > 1000) text = text.substring(0, 1000);
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            n.createNotificationChannel(new NotificationChannel("note", "הודעות מהמחשב", NotificationManager.IMPORTANCE_HIGH));
+            b = new Notification.Builder(app, "note");
+        } else b = new Notification.Builder(app).setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL);
+        n.notify("note", (int) (System.currentTimeMillis() & 0x7FFFFFFF), b.setSmallIcon(android.R.drawable.ic_dialog_email).setContentTitle("הודעה מהמחשב").setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text)).setAutoCancel(true).build());
+        ch.send(Hub.OK, new byte[0]);
     }
     private void error(String t) throws IOException { ch.send(Hub.ERROR, new Hub.Out().text(t).done()); }
 
