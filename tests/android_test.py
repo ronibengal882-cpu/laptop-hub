@@ -12,7 +12,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "linux"))
 import laptophub_linux as hub
 
-failed = []
+failed, dumped = [], ""
 
 
 def check(name, ok):
@@ -27,7 +27,8 @@ def adb(*a):
 
 def nodes():
     """(text, middle x, middle y) of everything on the phone's screen."""
-    adb("shell", "rm -f /sdcard/w.xml; uiautomator dump /sdcard/w.xml")
+    global dumped
+    dumped = adb("shell", "rm -f /sdcard/w.xml; uiautomator dump /sdcard/w.xml").strip()
     return [(m[0], (int(m[1]) + int(m[3])) // 2, (int(m[2]) + int(m[4])) // 2)
             for m in re.findall(r'<node[^>]*? text="([^"]*)"[^>]*? bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', adb("exec-out", "cat", "/sdcard/w.xml"))]
 
@@ -61,9 +62,20 @@ def front():
 
 def main(apk, picture):
     print(adb("install", "-g", apk))
-    adb("shell", "am start -W -n laptophub.app/.MainActivity")
-    code, end = None, time.time() + 90
+    for s in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        adb("shell", "settings put global %s 0" % s)
+    end = time.time() + 60  # a phone that was just switched on first opens its home screen, over everything else
+    while "auncher" not in front() and time.time() < end:
+        time.sleep(2)
+    time.sleep(5)
+    print(adb("shell", "am start -W -n laptophub.app/.MainActivity"))
+    code, end, opened = None, time.time() + 150, time.time()
     while not code and time.time() < end:
+        where = front()
+        if time.time() - opened > 25 and "laptophub" not in where and "MediaProjection" not in where:
+            print("the app was not in front, opening it again:", where)
+            adb("shell", "am start -W -n laptophub.app/.MainActivity")
+            opened = time.time()
         seen = nodes()
         code = next((t for t, _, _ in seen if re.fullmatch(r"\d{4} \d{4}", t)), None)
         for t, x, y in seen:
@@ -73,7 +85,9 @@ def main(apk, picture):
         time.sleep(1)
     check("the app shows a code after the phone's owner agrees", bool(code))
     if not code:
-        print(seen, adb("logcat", "-d", "-t", "300", "LaptopHub:*", "AndroidRuntime:E", "*:S"))
+        print(seen, dumped, front(), adb("logcat", "-d", "LaptopHub:*", "AndroidRuntime:E", "ActivityManager:W", "*:S")[-5000:])
+        with open("fail-" + picture, "wb") as f:
+            f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=subprocess.PIPE, timeout=60).stdout)
         return
     adb("forward", "tcp:47801", "tcp:47801")
     check("a wrong code is refused", connect("pair", True, "00000000" if code != "0000 0000" else "11111111")[0] is None)
@@ -140,6 +154,10 @@ def main(apk, picture):
     fs.expect(hub.OK)
     time.sleep(1)
     check("a message from the computer becomes a notification", "tag=note" in adb("shell", "dumpsys notification --noredact"))
+    crashes = adb("logcat", "-d", "AndroidRuntime:E", "*:S")
+    check("the app never crashed", "Process: laptophub.app" not in crashes)
+    if "Process: laptophub.app" in crashes:
+        print(crashes[-4000:])
 
 
 main(sys.argv[1], sys.argv[2])
